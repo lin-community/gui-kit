@@ -255,6 +255,49 @@ pub struct TextInputState {
 	pub maxLen: I64
 }
 
+fun Utf8FloorBoundary(s: String, idx: I64) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i = if idx < 0 {
+		0
+	} else if idx > n {
+		n
+	} else {
+		idx
+	}
+	for i > 0 && i < n && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8PrevBoundary(s: String, idx: I64) -> I64 {
+	let cur = Utf8FloorBoundary(s, idx)
+	if cur <= 0 {
+		return 0
+	}
+	let bytes = s.Bytes()
+	var i = cur - 1
+	for i > 0 && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8NextBoundary(s: String, idx: I64) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let cur = Utf8FloorBoundary(s, idx)
+	if cur >= n {
+		return n
+	}
+	var i = cur + 1
+	for i < n && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i += 1
+	}
+	i
+}
+
 def TextInputState {
 	pub fun New(initial: String, maxLen: I64, password: Bool) -> TextInputState {
 		let cap = if maxLen <= 0 || maxLen > MAX_INPUT_LEN {
@@ -263,7 +306,7 @@ def TextInputState {
 			maxLen
 		}
 		let v = if initial.Len() > cap {
-			initial.Slice(0, cap)
+			initial.Slice(0, Utf8FloorBoundary(initial, cap))
 		} else {
 			initial
 		}
@@ -278,7 +321,7 @@ def TextInputState {
 		}
 	}
 
-	/// Inserts ASCII/UTF-8 text at the cursor, strictly clamped to `maxLen`.
+	/// Inserts ASCII/UTF-8 text at the cursor, strictly clamped to `maxLen` on UTF-8 boundaries.
 	pub fun Insert(var self, text: String) {
 		let cap = if self.maxLen <= 0 || self.maxLen > MAX_INPUT_LEN {
 			MAX_INPUT_LEN
@@ -289,18 +332,20 @@ def TextInputState {
 		if room <= 0 || text.Len() == 0 {
 			return
 		}
-		let add = if text.Len() > room {
-			text.Slice(0, room)
+		let addEnd = if text.Len() > room {
+			Utf8FloorBoundary(text, room)
+		} else {
+			text.Len()
+		}
+		if addEnd == 0 {
+			return
+		}
+		let add = if addEnd < text.Len() {
+			text.Slice(0, addEnd)
 		} else {
 			text
 		}
-		let cur = if self.cursor < 0 {
-			0
-		} else if self.cursor > self.value.Len() {
-			self.value.Len()
-		} else {
-			self.cursor
-		}
+		let cur = Utf8FloorBoundary(self.value, self.cursor)
 		let left = self.value.Slice(0, cur)
 		let right = self.value.Slice(cur, self.value.Len())
 		self.value = left + add + right
@@ -310,30 +355,23 @@ def TextInputState {
 	}
 
 	pub fun Backspace(var self) {
-		if self.cursor <= 0 || self.value.Len() == 0 {
+		let cur = Utf8FloorBoundary(self.value, self.cursor)
+		if cur <= 0 || self.value.Len() == 0 {
 			return
 		}
-		let cur = if self.cursor > self.value.Len() {
-			self.value.Len()
-		} else {
-			self.cursor
-		}
-		self.value = self.value.Slice(0, cur - 1) + self.value.Slice(cur, self.value.Len())
-		self.cursor = cur - 1
+		let prev = Utf8PrevBoundary(self.value, cur)
+		self.value = self.value.Slice(0, prev) + self.value.Slice(cur, self.value.Len())
+		self.cursor = prev
 		self.selStart = self.cursor
 		self.selEnd = self.cursor
 	}
 
 	pub fun MoveLeft(var self) {
-		if self.cursor > 0 {
-			self.cursor -= 1
-		}
+		self.cursor = Utf8PrevBoundary(self.value, self.cursor)
 	}
 
 	pub fun MoveRight(var self) {
-		if self.cursor < self.value.Len() {
-			self.cursor += 1
-		}
+		self.cursor = Utf8NextBoundary(self.value, self.cursor)
 	}
 
 	pub fun SelectAll(var self) {

@@ -33,6 +33,12 @@ fun TestSurfaceSafetyBoundsAndClipStack(t: ^testing.Test) {
 	surf.DrawLine(-99999, -99999, 2147483647, 2147483647, Rgb(0u8, 0u8, 255u8))
 	t.Equal(surf.PixelAt(0, 0), Rgb(0u8, 0u8, 255u8))
 
+	// Rect.Union handles extreme negative/positive coordinates without signed I64 overflow.
+	let hugeNeg = NewRect(-9223372036854775800, -9223372036854775800, 100, 100)
+	let hugePos = NewRect(9223372036854775800, 9223372036854775800, 100, 100)
+	let united = hugeNeg.Union(hugePos)
+	t.Assert(united.w >= 0 && united.h >= 0)
+
 	// Clip stack overflow (> 64) and underflow guards.
 	t.Assert(!surf.PopClip())
 	var i: I64 = 0
@@ -163,6 +169,16 @@ fun TestTextInputLimitsAndAll16WidgetClasses(t: ^testing.Test) {
 	t.Equal(ti.value, "abcXd")
 	ti.SelectAll()
 	t.Equal(ti.selEnd, 5)
+
+	// UTF-8 boundary-safe Insert / Backspace / MoveLeft (must never split multi-byte chars).
+	var uti = TextInputState.New("a", 5, false)
+	uti.Insert("中") // 3 bytes -> total 4 bytes ("a中")
+	t.Equal(uti.value, "a中")
+	uti.Insert("文") // 3 bytes would exceed maxLen=5; truncated to 0 bytes cleanly
+	t.Equal(uti.value, "a中")
+	uti.Backspace() // removes full 3-byte "中"
+	t.Equal(uti.value, "a")
+	t.Equal(uti.cursor, 1)
 
 	// Render all 16 widget classes onto a deterministic SoftwareSurface.
 	var surf = SoftwareSurface.New(640, 480)

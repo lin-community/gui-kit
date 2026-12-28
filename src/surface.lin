@@ -133,24 +133,82 @@ def Rect {
 		if other.IsEmpty() {
 			return self
 		}
-		let x0 = if self.x < other.x { self.x } else { other.x }
-		let y0 = if self.y < other.y { self.y } else { other.y }
-		let ax1 = if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
+		let rawX0 = if self.x < other.x { self.x } else { other.x }
+		let rawY0 = if self.y < other.y { self.y } else { other.y }
+		let x0 = if rawX0 < -0x4000000000000000 {
+			-0x4000000000000000
+		} else if rawX0 > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			rawX0
+		}
+		let y0 = if rawY0 < -0x4000000000000000 {
+			-0x4000000000000000
+		} else if rawY0 > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			rawY0
+		}
+		let ax1 = if self.x < -0x4000000000000000 {
+			let rem = self.w + (self.x + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if self.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
 			0x3FFFFFFFFFFFFFFF
 		} else {
 			self.x + self.w
 		}
-		let bx1 = if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
+		let bx1 = if other.x < -0x4000000000000000 {
+			let rem = other.w + (other.x + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if other.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
 			0x3FFFFFFFFFFFFFFF
 		} else {
 			other.x + other.w
 		}
-		let ay1 = if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
+		let ay1 = if self.y < -0x4000000000000000 {
+			let rem = self.h + (self.y + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if self.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
 			0x3FFFFFFFFFFFFFFF
 		} else {
 			self.y + self.h
 		}
-		let by1 = if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
+		let by1 = if other.y < -0x4000000000000000 {
+			let rem = other.h + (other.y + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if other.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
 			0x3FFFFFFFFFFFFFFF
 		} else {
 			other.y + other.h
@@ -160,8 +218,8 @@ def Rect {
 		Rect{
 			x: x0
 			y: y0
-			w: x1 - x0
-			h: y1 - y0
+			w: if x1 > x0 { x1 - x0 } else { 0 }
+			h: if y1 > y0 { y1 - y0 } else { 0 }
 		}
 	}
 
