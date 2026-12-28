@@ -1,0 +1,701 @@
+//! Cross-layer DIP `UiSurface` trait (`Spec 84 §2.3 #6`), reusable `DrawCmdBuffer`,
+//! and deterministic headless `SoftwareSurface` RGBA8888 rasterizer.
+//!
+//! 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+
+/// Hard cap on clip stack nesting depth.
+pub const MAX_CLIP_DEPTH: I64 = 64
+
+/// Hard cap on single surface width or height (defends against OOM bombs).
+pub const MAX_SURFACE_DIM: I64 = 8192
+
+/// Hard cap on total pixels (`4096 * 4096 = 16M` pixels = 64 MiB RGBA8888).
+pub const MAX_SURFACE_PIXELS: I64 = 16777216
+
+/// Built-in 5×7 printable ASCII bitmap font (ASCII `32..126`, 5 columns/glyph).
+const FONT_5X7: Slice[U8] = b"\x00\x00\x00\x00\x00\x00\x00\x5f\x00\x00\x00\x07\x00\x07\x00\x14\x7f\x14\x7f\x14\x24\x2a\x7f\x2a\x12\x23\x13\x08\x64\x62\x36\x49\x55\x22\x50\x00\x05\x03\x00\x00\x00\x1c\x22\x41\x00\x00\x41\x22\x1c\x00\x14\x08\x3e\x08\x14\x08\x08\x3e\x08\x08\x00\x50\x30\x00\x00\x08\x08\x08\x08\x08\x00\x60\x60\x00\x00\x20\x10\x08\x04\x02\x3e\x51\x49\x45\x3e\x00\x42\x7f\x40\x00\x42\x61\x51\x49\x46\x21\x41\x45\x4b\x31\x18\x14\x12\x7f\x10\x27\x45\x45\x45\x39\x3c\x4a\x49\x49\x30\x01\x71\x09\x05\x03\x36\x49\x49\x49\x36\x06\x49\x49\x29\x1e\x00\x36\x36\x00\x00\x00\x56\x36\x00\x00\x08\x14\x22\x41\x00\x14\x14\x14\x14\x14\x00\x41\x22\x14\x08\x02\x01\x51\x09\x06\x32\x49\x79\x41\x3e\x7e\x11\x11\x11\x7e\x7f\x49\x49\x49\x36\x3e\x41\x41\x41\x22\x7f\x41\x41\x22\x1c\x7f\x49\x49\x49\x41\x7f\x09\x09\x09\x01\x3e\x41\x49\x49\x7a\x7f\x08\x08\x08\x7f\x00\x41\x7f\x41\x00\x20\x40\x41\x3f\x01\x7f\x08\x14\x22\x41\x7f\x40\x40\x40\x40\x7f\x02\x0c\x02\x7f\x7f\x04\x08\x10\x7f\x3e\x41\x41\x41\x3e\x7f\x09\x09\x09\x06\x3e\x41\x51\x21\x5e\x7f\x09\x19\x29\x46\x46\x49\x49\x49\x31\x01\x01\x7f\x01\x01\x3f\x40\x40\x40\x3f\x1f\x20\x40\x20\x1f\x3f\x40\x38\x40\x3f\x63\x14\x08\x14\x63\x07\x08\x70\x08\x07\x61\x51\x49\x45\x43\x00\x7f\x41\x41\x00\x02\x04\x08\x10\x20\x00\x41\x41\x7f\x00\x04\x02\x01\x02\x04\x40\x40\x40\x40\x40\x00\x01\x02\x04\x00\x20\x54\x54\x54\x78\x7f\x48\x44\x44\x38\x38\x44\x44\x44\x20\x38\x44\x44\x48\x7f\x38\x54\x54\x54\x18\x08\x7e\x09\x01\x02\x0c\x52\x52\x52\x3e\x7f\x08\x04\x04\x78\x00\x44\x7d\x40\x00\x20\x40\x44\x3d\x00\x7f\x10\x28\x44\x00\x00\x41\x7f\x40\x00\x7c\x04\x18\x04\x78\x7c\x08\x04\x04\x78\x38\x44\x44\x44\x38\x7c\x14\x14\x14\x08\x08\x14\x14\x18\x7c\x7c\x08\x04\x04\x08\x48\x54\x54\x54\x20\x04\x3f\x44\x40\x20\x3c\x40\x40\x20\x7c\x1c\x20\x40\x20\x1c\x3c\x40\x30\x40\x3c\x44\x28\x10\x28\x44\x0c\x50\x50\x50\x3c\x44\x64\x54\x4c\x44\x00\x08\x36\x41\x00\x00\x00\x7f\x00\x00\x00\x41\x36\x08\x00\x10\x08\x08\x10\x08"
+
+/// Axis-aligned integer rectangle in surface coordinates.
+pub struct Rect {
+	pub x: I64
+	pub y: I64
+	pub w: I64
+	pub h: I64
+}
+
+pub fun NewRect(x: I64, y: I64, w: I64, h: I64) -> Rect {
+	Rect{
+		x: x
+		y: y
+		w: if w < 0 { 0 } else { w }
+		h: if h < 0 { 0 } else { h }
+	}
+}
+
+/// Overflow-safe exclusive right coordinate clamped to `[0, limit]`.
+fun ClampCoord(v: I64, limit: I64) -> I64 {
+	if v < 0 {
+		0
+	} else if v > limit {
+		limit
+	} else {
+		v
+	}
+}
+
+/// Overflow-safe exclusive end coordinate `min(start + size, limit)`.
+fun SafeEnd(start: I64, size: I64, limit: I64) -> I64 {
+	if size <= 0 || start >= limit {
+		return if start < 0 {
+			0
+		} else if start > limit {
+			limit
+		} else {
+			start
+		}
+	}
+	if start < 0 {
+		let rem = size + start
+		if rem <= 0 {
+			return 0
+		}
+		return if rem > limit { limit } else { rem }
+	}
+	let room = limit - start
+	if size > room { limit } else { start + size }
+}
+
+def Rect {
+	pub fun IsEmpty(self) -> Bool {
+		self.w <= 0 || self.h <= 0
+	}
+
+	pub fun Contains(self, px: I64, py: I64) -> Bool {
+		if self.w <= 0 || self.h <= 0 || px < self.x || py < self.y {
+			return false
+		}
+		px - self.x < self.w && py - self.y < self.h
+	}
+
+	pub fun Intersect(self, other: Rect) -> Rect {
+		if self.IsEmpty() || other.IsEmpty() {
+			return NewRect(0, 0, 0, 0)
+		}
+		let x0 = if self.x > other.x { self.x } else { other.x }
+		let y0 = if self.y > other.y { self.y } else { other.y }
+		// Safe subtraction bounds to avoid `x + w` overflow on huge coordinates.
+		let ax1 = if self.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.x + self.w
+		}
+		let bx1 = if other.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.x + other.w
+		}
+		let ay1 = if self.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.y + self.h
+		}
+		let by1 = if other.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.y + other.h
+		}
+		let x1 = if ax1 < bx1 { ax1 } else { bx1 }
+		let y1 = if ay1 < by1 { ay1 } else { by1 }
+		if x1 <= x0 || y1 <= y0 {
+			NewRect(0, 0, 0, 0)
+		} else {
+			Rect{
+				x: x0
+				y: y0
+				w: x1 - x0
+				h: y1 - y0
+			}
+		}
+	}
+
+	pub fun Union(self, other: Rect) -> Rect {
+		if self.IsEmpty() {
+			return other
+		}
+		if other.IsEmpty() {
+			return self
+		}
+		let x0 = if self.x < other.x { self.x } else { other.x }
+		let y0 = if self.y < other.y { self.y } else { other.y }
+		let ax1 = if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.x + self.w
+		}
+		let bx1 = if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.x + other.w
+		}
+		let ay1 = if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.y + self.h
+		}
+		let by1 = if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.y + other.h
+		}
+		let x1 = if ax1 > bx1 { ax1 } else { bx1 }
+		let y1 = if ay1 > by1 { ay1 } else { by1 }
+		Rect{
+			x: x0
+			y: y0
+			w: x1 - x0
+			h: y1 - y0
+		}
+	}
+
+	pub fun Inset(self, top: I64, right: I64, bottom: I64, left: I64) -> Rect {
+		let nw = self.w - left - right
+		let nh = self.h - top - bottom
+		if nw <= 0 || nh <= 0 {
+			NewRect(self.x + left, self.y + top, 0, 0)
+		} else {
+			Rect{
+				x: self.x + left
+				y: self.y + top
+				w: nw
+				h: nh
+			}
+		}
+	}
+}
+
+/// Dependency-inversion rendering surface trait (`Spec 84 §2.3 #6`).
+/// Implemented by the built-in headless `SoftwareSurface`, and intended to be
+/// implemented upward by L4 `window`/`wgpu` or `wasm32-none` Canvas2D adapters.
+pub trait UiSurface {
+	fun Width(self) -> I64
+	fun Height(self) -> I64
+	fun Clear(var self, color: U32)
+	fun PushClip(var self, rect: Rect) -> Bool
+	fun PopClip(var self) -> Bool
+	fun FillRect(var self, rect: Rect, color: U32)
+	fun StrokeRect(var self, rect: Rect, color: U32, thickness: I64)
+	fun DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32)
+	fun DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64)
+	fun BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32])
+}
+
+// --- DrawCmdBuffer (reusable command stream batching) ---
+
+pub enum DrawCmdKind {
+	Clear
+	PushClip
+	PopClip
+	FillRect
+	StrokeRect
+	DrawLine
+	DrawText
+}
+
+pub struct DrawCmd {
+	pub kind: DrawCmdKind
+	pub rect: Rect
+	pub x1: I64
+	pub y1: I64
+	pub color: U32
+	pub param: I64
+	pub text: String
+}
+
+/// Reusable command list that retains its backing allocation across frames via `Reset()`.
+pub struct DrawCmdBuffer {
+	cmds: List[DrawCmd]
+}
+
+def DrawCmdBuffer {
+	pub fun New(capacity: I64) -> DrawCmdBuffer {
+		let cap = if capacity < 16 { 16 } else { capacity }
+		DrawCmdBuffer{ cmds: List[DrawCmd].WithCapacity(cap) }
+	}
+
+	pub fun Reset(var self) {
+		self.cmds.Clear()
+	}
+
+	pub fun Len(self) -> I64 {
+		self.cmds.Len()
+	}
+
+	pub fun PushClear(var self, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .Clear
+			rect: NewRect(0, 0, 0, 0)
+			x1: 0
+			y1: 0
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushClip(var self, rect: Rect) {
+		self.cmds.Push(DrawCmd{
+			kind: .PushClip
+			rect: rect
+			x1: 0
+			y1: 0
+			color: 0u32
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushPopClip(var self) {
+		self.cmds.Push(DrawCmd{
+			kind: .PopClip
+			rect: NewRect(0, 0, 0, 0)
+			x1: 0
+			y1: 0
+			color: 0u32
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushFillRect(var self, rect: Rect, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .FillRect
+			rect: rect
+			x1: 0
+			y1: 0
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushStrokeRect(var self, rect: Rect, color: U32, thickness: I64) {
+		self.cmds.Push(DrawCmd{
+			kind: .StrokeRect
+			rect: rect
+			x1: 0
+			y1: 0
+			color: color
+			param: thickness
+			text: ""
+		})
+	}
+
+	pub fun PushLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .DrawLine
+			rect: NewRect(x0, y0, 0, 0)
+			x1: x1
+			y1: y1
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushText(var self, x: I64, y: I64, text: String, color: U32, scale: I64) {
+		self.cmds.Push(DrawCmd{
+			kind: .DrawText
+			rect: NewRect(x, y, 0, 0)
+			x1: 0
+			y1: 0
+			color: color
+			param: scale
+			text: text
+		})
+	}
+
+	pub fun FlushToSurface[S](self, var surf: S) where S: UiSurface {
+		var i: I64 = 0
+		let n = self.cmds.Len()
+		for i < n {
+			let cmd = self.cmds[i]
+			match cmd.kind {
+				.Clear => surf.Clear(cmd.color)
+				.PushClip => _ = surf.PushClip(cmd.rect)
+				.PopClip => _ = surf.PopClip()
+				.FillRect => surf.FillRect(cmd.rect, cmd.color)
+				.StrokeRect => surf.StrokeRect(cmd.rect, cmd.color, cmd.param)
+				.DrawLine => surf.DrawLine(cmd.rect.x, cmd.rect.y, cmd.x1, cmd.y1, cmd.color)
+				.DrawText => surf.DrawText(cmd.rect.x, cmd.rect.y, cmd.text, cmd.color, cmd.param)
+			}
+			i += 1
+		}
+	}
+}
+
+// --- Deterministic headless SoftwareSurface ---
+
+/// Headless RGBA8888 software framebuffer implementing `UiSurface`.
+/// Supports safe bounds clamping, clip stack up to `MAX_CLIP_DEPTH`, alpha blending,
+/// 5×7 ASCII bitmap text, `BlitRgba`, and deterministic FNV-1a framebuffer hashing.
+pub struct SoftwareSurface {
+	width: I64
+	height: I64
+	pixels: List[U32]
+	clipStack: List[Rect]
+	activeClip: Rect
+}
+
+def SoftwareSurface {
+	/// Creates a zero-initialized `width × height` RGBA8888 software surface.
+	/// Clamps invalid dimensions safely to `0 × 0` and caps total pixels at `MAX_SURFACE_PIXELS`.
+	pub fun New(width: I64, height: I64) -> SoftwareSurface {
+		let w = if width <= 0 {
+			0
+		} else if width > MAX_SURFACE_DIM {
+			MAX_SURFACE_DIM
+		} else {
+			width
+		}
+		let h = if height <= 0 {
+			0
+		} else if height > MAX_SURFACE_DIM {
+			MAX_SURFACE_DIM
+		} else {
+			height
+		}
+		let ok = w > 0 && h > 0 && MAX_SURFACE_PIXELS / w >= h
+		let ew = if ok { w } else { 0 }
+		let eh = if ok { h } else { 0 }
+		let count = ew * eh
+		let pixels = List[U32].WithCapacity(count)
+		var i: I64 = 0
+		for i < count {
+			pixels.Push(0u32)
+			i += 1
+		}
+		let full = NewRect(0, 0, ew, eh)
+		SoftwareSurface{
+			width: ew
+			height: eh
+			pixels: pixels
+			clipStack: List[Rect].WithCapacity(16)
+			activeClip: full
+		}
+	}
+
+	pub fun PixelAt(self, x: I64, y: I64) -> U32 {
+		if x < 0 || y < 0 || x >= self.width || y >= self.height {
+			return 0u32
+		}
+		self.pixels[y * self.width + x]
+	}
+
+	pub fun Pixels(self) -> Slice[U32] {
+		self.pixels.AsSlice()
+	}
+
+	pub fun ClipDepth(self) -> I64 {
+		self.clipStack.Len()
+	}
+
+	pub fun NonZeroPixelCount(self) -> I64 {
+		var count: I64 = 0
+		var i: I64 = 0
+		let n = self.pixels.Len()
+		for i < n {
+			if self.pixels[i] != 0u32 {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
+	/// Returns a deterministic 64-bit FNV-1a hash of dimensions and all RGBA8888 pixels.
+	pub fun FramebufferHash64(self) -> U64 {
+		var h: U64 = 14695981039346656037u64
+		let p: U64 = 1099511628211u64
+		h = (h ^ (self.width as U64)) * p
+		h = (h ^ (self.height as U64)) * p
+		var i: I64 = 0
+		let n = self.pixels.Len()
+		for i < n {
+			h = (h ^ (self.pixels[i] as U64)) * p
+			i += 1
+		}
+		h
+	}
+
+	fun PutPixelClipped(var self, x: I64, y: I64, color: U32) {
+		if !self.activeClip.Contains(x, y) {
+			return
+		}
+		let idx = y * self.width + x
+		if (color & 0xFFu32) == 255u32 {
+			self.pixels[idx] = color
+		} else {
+			self.pixels[idx] = BlendOver(self.pixels[idx], color)
+		}
+	}
+}
+
+def SoftwareSurface: UiSurface {
+	pub fun Width(self) -> I64 {
+		self.width
+	}
+
+	pub fun Height(self) -> I64 {
+		self.height
+	}
+
+	pub fun Clear(var self, color: U32) {
+		let px = self.pixels.AsSlice()
+		let n = px.Len()
+		var i: I64 = 0
+		for n - i >= 4 {
+			px[i] = color
+			px[i + 1] = color
+			px[i + 2] = color
+			px[i + 3] = color
+			i += 4
+		}
+		for i < n {
+			px[i] = color
+			i += 1
+		}
+	}
+
+	pub fun PushClip(var self, rect: Rect) -> Bool {
+		if self.clipStack.Len() >= MAX_CLIP_DEPTH {
+			return false
+		}
+		self.clipStack.Push(self.activeClip)
+		self.activeClip = self.activeClip.Intersect(rect)
+		true
+	}
+
+	pub fun PopClip(var self) -> Bool {
+		let n = self.clipStack.Len()
+		if n == 0 {
+			return false
+		}
+		self.activeClip = self.clipStack[n - 1]
+		_ = self.clipStack.Pop()
+		true
+	}
+
+	pub fun FillRect(var self, rect: Rect, color: U32) {
+		if self.width == 0 || self.height == 0 || rect.IsEmpty() || self.activeClip.IsEmpty() {
+			return
+		}
+		let sa = color & 0xFFu32
+		if sa == 0u32 {
+			return
+		}
+		let clipped = rect.Intersect(self.activeClip)
+		if clipped.IsEmpty() {
+			return
+		}
+		let x0 = ClampCoord(clipped.x, self.width)
+		let y0 = ClampCoord(clipped.y, self.height)
+		let x1 = SafeEnd(clipped.x, clipped.w, self.width)
+		let y1 = SafeEnd(clipped.y, clipped.h, self.height)
+		let stride = self.width
+		let px = self.pixels.AsSlice()
+		if sa == 255u32 {
+			var y = y0
+			for y < y1 {
+				let rowOff = y * stride
+				var x = x0
+				for x1 - x >= 4 {
+					let idx = rowOff + x
+					px[idx] = color
+					px[idx + 1] = color
+					px[idx + 2] = color
+					px[idx + 3] = color
+					x += 4
+				}
+				for x < x1 {
+					px[rowOff + x] = color
+					x += 1
+				}
+				y += 1
+			}
+		} else {
+			var y = y0
+			for y < y1 {
+				let rowOff = y * stride
+				var x = x0
+				for x < x1 {
+					let idx = rowOff + x
+					px[idx] = BlendOver(px[idx], color)
+					x += 1
+				}
+				y += 1
+			}
+		}
+	}
+
+	pub fun StrokeRect(var self, rect: Rect, color: U32, thickness: I64) {
+		let t = if thickness < 1 { 1 } else { thickness }
+		if rect.IsEmpty() || self.activeClip.IsEmpty() {
+			return
+		}
+		self.FillRect(NewRect(rect.x, rect.y, rect.w, t), color)
+		if rect.h > t {
+			self.FillRect(NewRect(rect.x, rect.y + rect.h - t, rect.w, t), color)
+		}
+		if rect.h > t * 2 {
+			self.FillRect(NewRect(rect.x, rect.y + t, t, rect.h - t * 2), color)
+			if rect.w > t {
+				self.FillRect(NewRect(rect.x + rect.w - t, rect.y + t, t, rect.h - t * 2), color)
+			}
+		}
+	}
+
+	pub fun DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32) {
+		if self.width == 0 || self.height == 0 || self.activeClip.IsEmpty() || (color & 0xFFu32) == 0u32 {
+			return
+		}
+		// Clamp line endpoints safely to avoid huge Bresenham loops on adversarial coordinates.
+		var cx0 = ClampCoord(x0, self.width - 1)
+		var cy0 = ClampCoord(y0, self.height - 1)
+		let cx1 = ClampCoord(x1, self.width - 1)
+		let cy1 = ClampCoord(y1, self.height - 1)
+		let dx = if cx1 >= cx0 { cx1 - cx0 } else { cx0 - cx1 }
+		let dy = if cy1 >= cy0 { cy1 - cy0 } else { cy0 - cy1 }
+		let sx = if cx0 < cx1 { 1 } else { -1 }
+		let sy = if cy0 < cy1 { 1 } else { -1 }
+		var err = dx - dy
+		var steps: I64 = 0
+		let maxSteps = self.width + self.height + 2
+		for steps < maxSteps {
+			self.PutPixelClipped(cx0, cy0, color)
+			if cx0 == cx1 && cy0 == cy1 {
+				break
+			}
+			let e2 = err * 2
+			if e2 > -dy {
+				err -= dy
+				cx0 += sx
+			}
+			if e2 < dx {
+				err += dx
+				cy0 += sy
+			}
+			steps += 1
+		}
+	}
+
+	pub fun DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64) {
+		if self.width == 0 || self.height == 0 || self.activeClip.IsEmpty() || (color & 0xFFu32) == 0u32 {
+			return
+		}
+		let sc = if scale < 1 {
+			1
+		} else if scale > 8 {
+			8
+		} else {
+			scale
+		}
+		let bytes = text.Bytes()
+		let n = bytes.Len()
+		var penX = x
+		var penY = y
+		let stepX = 6 * sc
+		let stepY = 8 * sc
+		let clip = self.activeClip
+		let clipX0 = ClampCoord(clip.x, self.width)
+		let clipY0 = ClampCoord(clip.y, self.height)
+		let clipX1 = SafeEnd(clip.x, clip.w, self.width)
+		let clipY1 = SafeEnd(clip.y, clip.h, self.height)
+		let opaque = (color & 0xFFu32) == 255u32
+		let stride = self.width
+		let px = self.pixels.AsSlice()
+		let gw = 5 * sc
+		let gh = 7 * sc
+		var i: I64 = 0
+		for i < n {
+			let b = bytes[i] as I64
+			if b == 10 {
+				penX = x
+				penY += stepY
+				i += 1
+				continue
+			}
+			let glyphIdx = if b >= 32 && b <= 126 { b - 32 } else { 31 } // '?' fallback
+			let base = glyphIdx * 5
+			if penX > clipX0 - gw && penX < clipX1 && penY > clipY0 - gh && penY < clipY1 {
+				let inside = sc == 1 && opaque && penX >= clipX0 && penY >= clipY0 && clipX1 - penX >= gw &&
+					clipY1 - penY >= gh
+				var col: I64 = 0
+				for col < 5 {
+					let bits = FONT_5X7[base + col] as I64
+					if bits != 0 {
+						var row: I64 = 0
+						for row < 7 {
+							if ((bits >> row) & 1) != 0 {
+								if inside {
+									px[(penY + row) * stride + (penX + col)] = color
+								} else if sc == 1 {
+									self.PutPixelClipped(penX + col, penY + row, color)
+								} else {
+									self.FillRect(NewRect(penX + col * sc, penY + row * sc, sc, sc), color)
+								}
+							}
+							row += 1
+						}
+					}
+					col += 1
+				}
+			}
+			penX += stepX
+			i += 1
+		}
+	}
+
+	pub fun BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32]) {
+		if self.width == 0 || self.height == 0 || dst.IsEmpty() || self.activeClip.IsEmpty() {
+			return
+		}
+		if srcW <= 0 || srcH <= 0 || srcPixels.Len() / srcW < srcH {
+			return
+		}
+		let clipped = dst.Intersect(self.activeClip)
+		if clipped.IsEmpty() {
+			return
+		}
+		let x0 = ClampCoord(clipped.x, self.width)
+		let y0 = ClampCoord(clipped.y, self.height)
+		let x1 = SafeEnd(clipped.x, clipped.w, self.width)
+		let y1 = SafeEnd(clipped.y, clipped.h, self.height)
+		let stride = self.width
+		var y = y0
+		for y < y1 {
+			let sy = (y - dst.y) * srcH / dst.h
+			let srcRow = sy * srcW
+			let dstRow = y * stride
+			var x = x0
+			for x < x1 {
+				let sx = (x - dst.x) * srcW / dst.w
+				let px = srcPixels[srcRow + sx]
+				if (px & 0xFFu32) == 255u32 {
+					self.pixels[dstRow + x] = px
+				} else if (px & 0xFFu32) != 0u32 {
+					self.pixels[dstRow + x] = BlendOver(self.pixels[dstRow + x], px)
+				}
+				x += 1
+			}
+			y += 1
+		}
+	}
+}

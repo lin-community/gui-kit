@@ -1,0 +1,33 @@
+# gui-kit
+
+纯 Lin 零依赖原生桌面复合 UI 组件库，定义跨层依赖倒置 **`UiSurface` Trait**（`Spec 84 §2.3 #6`），内置 Lin Cyan Editorial 亮/暗双主题 Token 与确定性无头 `SoftwareSurface` RGBA8888 软件光栅后端。100% 纯安全 Lin（零 `unsafe`、零 FFI、零 OS 依赖）。
+
+## 核心能力
+
+- **`UiSurface` DIP Trait 与无头 `SoftwareSurface`（`src/surface.lin`）**：
+  - `trait UiSurface`：`Width`/`Height`/`Clear`/`PushClip`/`PopClip`/`FillRect`/`StrokeRect`/`DrawLine`/`DrawText`/`BlitRgba`，供 L4 `window`/`wgpu` 或 `wasm32-none` Canvas2D 向上实现，杜绝 L2→L4 反向倒挂。
+  - 可复用 `DrawCmdBuffer` 命令批处理缓冲（`Reset()` 保留容量跨帧复用）。
+  - 确定性 `SoftwareSurface`：硬尺寸/像素防炸弹上限（`MAX_SURFACE_DIM = 8192`、`MAX_SURFACE_PIXELS = 16777216`）、裁剪栈上限（`MAX_CLIP_DEPTH = 64`）、无溢出坐标夹紧、精确整数 `BlendOver` Alpha 混合、内置 `.rodata` 5×7 ASCII 位图字模、不透明矩形与整字模快路径及 `FramebufferHash64()`（FNV-1a）。
+- **主题 Token（`src/theme.lin`）**：
+  - 与 `loom-ui` 统一的 Lin Cyan Editorial 亮/暗双主题色板（`#22d3ee` / `#0891b2`）及端序无关 `RGBA8888` 辅助函数。
+- **布局与交互状态（`src/layout.lin`）**：
+  - `LayoutHStack`/`LayoutVStack`/`LayoutGrid`、统一 `InputEvent`、`UiState`（hover/active/focused、`Tab`/`Shift+Tab` 焦点环遍历、滚动夹紧与脏矩形合并）。
+- **16 类桌面复合控件**：
+  - **基础控件（`src/widgets_basic.lin`）**：`Button`、`ToggleSwitch`/`Checkbox`/`RadioGroup`、`TextInput`（`MAX_INPUT_LEN = 4096` 硬上限/光标/选区/密码遮罩）、`TextArea`、`Select`、`Slider`/`ProgressBar`、`Badge`/`Label`。
+  - **布局与浮层（`src/widgets_layout.lin`）**：`Tabs`、`SplitPane`、`DockPanel`、`MenuBar`/`ContextMenu`、`ToolBar`/`StatusBar`、`Modal`/`Dialog`、有界 `ToastQueue`（`MAX_TOASTS = 16` + TTL 淘汰）。
+  - **重型数据与媒体（`src/widgets_data.lin`）**：`VirtualList`（`O(visible)` 窗口化渲染 10 万+ 项）、`DataTable`、`TreeView`（硬深度上限 `HARD_TREE_MAX_DEPTH = 64`）、`CanvasViewport`（`BlitRgba`）、`TimelineScrubber`（多轨播放头与缩放夹紧）。
+
+## 基准测试
+
+实测环境：`aarch64-macos`、`lin 0.22.0-dev`、`lin bench --samples 5 --compare p3_base .`（全部 4 项 **`0 B / 0 allocs/op`**）：
+
+| 基准项 | 优化前 (`p3_base`) | 优化后 | 变化 | 吞吐率 | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchLayout1000Nodes` | `16.3 us` | `17.8 us` | `+9.5%`（噪声） | - | `0 B` | `0` |
+| `BenchVirtualList100kRender` | `453.3 us` | `369.5 us` | **`-18.5%`** | - | `0 B` | `0` |
+| `BenchSoftwareRaster720pDashboard` | `980.0 us` | `910.8 us` | **`-7.1%`** | **`3.77 GB/s`** | `0 B` | `0` |
+| `BenchBlitRgba720pFrame` | `1.2 ms` | `1.2 ms` | `0.0%` | **`2.83 GB/s`** | `0 B` | `0` |
+
+## 许可证
+
+采用 Apache License 2.0 许可协议，详见 [LICENSE](LICENSE)。

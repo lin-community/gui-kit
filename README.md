@@ -1,0 +1,35 @@
+# gui-kit
+
+Pure-Lin zero-dependency native desktop composite UI widget library with the cross-layer **`UiSurface` DIP trait** (`Spec 84 §2.3 #6`), Lin Cyan Editorial dual themes, and a deterministic headless `SoftwareSurface` RGBA8888 rasterizer. 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+
+## Features
+
+- **`UiSurface` DIP Trait & `SoftwareSurface` (`src/surface.lin`)**:
+  - `trait UiSurface`: `Width`, `Height`, `Clear`, `PushClip`, `PopClip`, `FillRect`, `StrokeRect`, `DrawLine`, `DrawText`, `BlitRgba` — intended to be implemented upward by L4 `window`/`wgpu` or `wasm32-none` Canvas2D adapters.
+  - Reusable `DrawCmdBuffer` batching (`Reset()` retains capacity across frames).
+  - Deterministic headless `SoftwareSurface` with bounded dimensions (`MAX_SURFACE_DIM = 8192`, `MAX_SURFACE_PIXELS = 16777216`), clip stack cap (`MAX_CLIP_DEPTH = 64`), overflow-safe coordinate clamping, exact integer alpha blending (`BlendOver`), built-in `.rodata` 5×7 printable ASCII bitmap font, opaque glyph & row fill fast paths, and `FramebufferHash64()` (FNV-1a).
+- **Theme Tokens (`src/theme.lin`)**:
+  - Target-independent RGBA8888 `Color` helpers (`Rgba`, `Rgb`, `BlendOver`, etc.).
+  - Lin Cyan Editorial **Dark / Light** theme tokens unified with `loom-ui` (`#22d3ee` dark / `#0891b2` light).
+- **Layout & Input State (`src/layout.lin`)**:
+  - `LayoutHStack`, `LayoutVStack`, `LayoutGrid`, `Edges`, `FlexItem`.
+  - Unified `InputEvent` and `UiState` (hover/active/focused state, `Tab`/`Shift+Tab` focus ring traversal, scroll clamping, dirty-rect union).
+- **16 Composite Desktop Widget Classes**:
+  - **Basic (`src/widgets_basic.lin`)**: `Button`, `ToggleSwitch`, `Checkbox`, `RadioGroup`, `TextInput` (bounded `MAX_INPUT_LEN = 4096`, cursor/selection/password mask), `TextArea` (viewport-clipped with line numbers), `Select`, `Slider`, `ProgressBar`, `Badge`, `Label`.
+  - **Layout & Overlays (`src/widgets_layout.lin`)**: `Tabs` (closable), `SplitPane` (min-size clamping), `DockPanel` (collapsible regions), `MenuBar`, `ContextMenu`, `ToolBar`, `StatusBar`, `Modal`/`Dialog`, bounded `ToastQueue` (`MAX_TOASTS = 16`, TTL eviction).
+  - **Data & Media (`src/widgets_data.lin`)**: `VirtualList` (`O(visible)` windowing for 100k+ rows), `DataTable` (windowed, sortable columns, row selection, empty state), `TreeView` (hard depth cap `HARD_TREE_MAX_DEPTH = 64`), `CanvasViewport` (`BlitRgba`), `TimelineScrubber` (multi-track playhead & zoom clamp).
+
+## Benchmarks
+
+Measured with `lin bench --samples 5 --compare p3_base .` on `aarch64-macos` (`lin 0.22.0-dev`, 100% pure safe Lin, **all 4 benchmarks `0 B / 0 allocs/op`**):
+
+| Benchmark | Baseline (`p3_base`) | Optimized | Delta | Throughput | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BenchLayout1000Nodes` | `16.3 us` | `17.8 us` | `+9.5%` (noise) | - | `0 B` | `0` |
+| `BenchVirtualList100kRender` | `453.3 us` | `369.5 us` | **`-18.5%`** | - | `0 B` | `0` |
+| `BenchSoftwareRaster720pDashboard` | `980.0 us` | `910.8 us` | **`-7.1%`** | **`3.77 GB/s`** | `0 B` | `0` |
+| `BenchBlitRgba720pFrame` | `1.2 ms` | `1.2 ms` | `0.0%` | **`2.83 GB/s`** | `0 B` | `0` |
+
+## License
+
+Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).

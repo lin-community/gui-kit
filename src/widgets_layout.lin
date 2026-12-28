@@ -1,0 +1,468 @@
+//! Layout, navigation, and overlay desktop widgets:
+//! `Tabs`, `SplitPane`, `DockPanel`, `MenuBar`/`ContextMenu`, `ToolBar`/`StatusBar`,
+//! `Modal`/`Dialog`, and bounded `ToastQueue`.
+
+/// Hard capacity cap for `ToastQueue`.
+pub const MAX_TOASTS: I64 = 16
+
+// --- Tabs (closable) ---
+
+pub struct TabEntry {
+	pub id: String
+	pub label: String
+	pub closable: Bool
+}
+
+pub fun DrawTabs[S](
+	var surf: S,
+	bounds: Rect,
+	tabs: Slice[TabEntry],
+	activeIdx: I64,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surfaceAlt)
+	surf.FillRect(NewRect(bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), theme.border)
+	var curX = bounds.x
+	var i: I64 = 0
+	for i < tabs.Len() {
+		let tab = tabs[i]
+		let w = tab.label.Len() * theme.charW + (if tab.closable { 32 } else { 20 })
+		if curX >= bounds.x + bounds.w {
+			break
+		}
+		let tRect = NewRect(curX, bounds.y, w, bounds.h)
+		let active = i == activeIdx
+		if active {
+			surf.FillRect(tRect, theme.surface)
+			surf.FillRect(NewRect(curX, bounds.y + bounds.h - 2, w, 2), theme.accent)
+		}
+		let ty = bounds.y + (if bounds.h > theme.charH {
+			(bounds.h - theme.charH) / 2
+		} else {
+			0
+		})
+		surf.DrawText(curX + 10, ty, tab.label, if active { theme.text } else { theme.textMuted }, 1)
+		if tab.closable {
+			surf.DrawText(curX + w - 14, ty, "x", theme.textMuted, 1)
+		}
+		surf.FillRect(NewRect(curX + w - 1, bounds.y + 4, 1, bounds.h - 8), theme.border)
+		curX += w
+		i += 1
+	}
+	_ = surf.PopClip()
+}
+
+// --- SplitPane ---
+
+pub struct SplitResult {
+	pub first: Rect
+	pub splitter: Rect
+	pub second: Rect
+}
+
+/// Computes horizontal or vertical `SplitPane` rectangles with min-size clamping.
+pub fun ComputeSplitPane(
+	bounds: Rect,
+	horizontal: Bool,
+	ratio: F64,
+	splitterThickness: I64,
+	minFirst: I64,
+	minSecond: I64,
+) -> SplitResult {
+	let th = if splitterThickness < 2 {
+		4
+	} else {
+		splitterThickness
+	}
+	let clampedRatio = if ratio < 0.0 {
+		0.0
+	} else if ratio > 1.0 {
+		1.0
+	} else {
+		ratio
+	}
+	if horizontal {
+		let avail = if bounds.w > th { bounds.w - th } else { 0 }
+		var firstW = (avail as F64 * clampedRatio) as I64
+		if firstW < minFirst {
+			firstW = minFirst
+		}
+		if avail - firstW < minSecond {
+			firstW = if avail > minSecond {
+				avail - minSecond
+			} else {
+				0
+			}
+		}
+		if firstW > avail {
+			firstW = avail
+		}
+		SplitResult{
+			first: NewRect(bounds.x, bounds.y, firstW, bounds.h)
+			splitter: NewRect(bounds.x + firstW, bounds.y, th, bounds.h)
+			second: NewRect(bounds.x + firstW + th, bounds.y, avail - firstW, bounds.h)
+		}
+	} else {
+		let avail = if bounds.h > th { bounds.h - th } else { 0 }
+		var firstH = (avail as F64 * clampedRatio) as I64
+		if firstH < minFirst {
+			firstH = minFirst
+		}
+		if avail - firstH < minSecond {
+			firstH = if avail > minSecond {
+				avail - minSecond
+			} else {
+				0
+			}
+		}
+		if firstH > avail {
+			firstH = avail
+		}
+		SplitResult{
+			first: NewRect(bounds.x, bounds.y, bounds.w, firstH)
+			splitter: NewRect(bounds.x, bounds.y + firstH, bounds.w, th)
+			second: NewRect(bounds.x, bounds.y + firstH + th, bounds.w, avail - firstH)
+		}
+	}
+}
+
+pub fun DrawSplitter[S](var surf: S, rect: Rect, hovered: Bool, theme: ThemeTokens) where S: UiSurface {
+	surf.FillRect(rect, if hovered { theme.accent } else { theme.border })
+}
+
+// --- DockPanel ---
+
+pub struct DockConfig {
+	pub topH: I64
+	pub bottomH: I64
+	pub leftW: I64
+	pub rightW: I64
+	pub showTop: Bool
+	pub showBottom: Bool
+	pub showLeft: Bool
+	pub showRight: Bool
+}
+
+pub struct DockLayout {
+	pub top: Rect
+	pub bottom: Rect
+	pub left: Rect
+	pub right: Rect
+	pub center: Rect
+}
+
+pub fun ComputeDockLayout(bounds: Rect, cfg: DockConfig) -> DockLayout {
+	let topH = if cfg.showTop && cfg.topH > 0 {
+		if cfg.topH > bounds.h {
+			bounds.h
+		} else {
+			cfg.topH
+		}
+	} else {
+		0
+	}
+	let remH = bounds.h - topH
+	let botH = if cfg.showBottom && cfg.bottomH > 0 {
+		if cfg.bottomH > remH {
+			remH
+		} else {
+			cfg.bottomH
+		}
+	} else {
+		0
+	}
+	let midH = remH - botH
+	let midY = bounds.y + topH
+
+	let leftW = if cfg.showLeft && cfg.leftW > 0 {
+		if cfg.leftW > bounds.w {
+			bounds.w
+		} else {
+			cfg.leftW
+		}
+	} else {
+		0
+	}
+	let remW = bounds.w - leftW
+	let rightW = if cfg.showRight && cfg.rightW > 0 {
+		if cfg.rightW > remW { remW } else { cfg.rightW }
+	} else {
+		0
+	}
+	let centerW = remW - rightW
+
+	DockLayout{
+		top: NewRect(bounds.x, bounds.y, bounds.w, topH)
+		bottom: NewRect(bounds.x, midY + midH, bounds.w, botH)
+		left: NewRect(bounds.x, midY, leftW, midH)
+		right: NewRect(bounds.x + leftW + centerW, midY, rightW, midH)
+		center: NewRect(bounds.x + leftW, midY, centerW, midH)
+	}
+}
+
+// --- MenuBar & ContextMenu ---
+
+pub struct MenuItem {
+	pub id: String
+	pub label: String
+	pub shortcut: String
+	pub disabled: Bool
+}
+
+pub fun DrawMenuBar[S](
+	var surf: S,
+	bounds: Rect,
+	items: Slice[String],
+	activeIdx: I64,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surfaceAlt)
+	surf.FillRect(NewRect(bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), theme.border)
+	var x = bounds.x + 6
+	var i: I64 = 0
+	for i < items.Len() {
+		let label = items[i]
+		let w = label.Len() * theme.charW + 16
+		if i == activeIdx {
+			surf.FillRect(NewRect(x, bounds.y + 2, w, bounds.h - 4), theme.surfaceHover)
+		}
+		let ty = bounds.y + (if bounds.h > theme.charH {
+			(bounds.h - theme.charH) / 2
+		} else {
+			0
+		})
+		surf.DrawText(x + 8, ty, label, theme.text, 1)
+		x += w + 2
+		i += 1
+	}
+	_ = surf.PopClip()
+}
+
+pub fun DrawContextMenu[S](
+	var surf: S,
+	x: I64,
+	y: I64,
+	width: I64,
+	items: Slice[MenuItem],
+	hoveredIdx: I64,
+	open: Bool,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if !open || items.Len() == 0 {
+		return
+	}
+	let rowH: I64 = 24
+	let menuRect = NewRect(x, y, if width < 120 { 120 } else { width }, items.Len() * rowH + 4)
+	if !surf.PushClip(menuRect) {
+		return
+	}
+	surf.FillRect(menuRect, theme.surface)
+	surf.StrokeRect(menuRect, theme.border, 1)
+	var i: I64 = 0
+	for i < items.Len() {
+		let item = items[i]
+		let ry = menuRect.y + 2 + i * rowH
+		if i == hoveredIdx && !item.disabled {
+			surf.FillRect(NewRect(menuRect.x + 2, ry, menuRect.w - 4, rowH), theme.surfaceHover)
+		}
+		let fg = if item.disabled {
+			theme.textMuted
+		} else {
+			theme.text
+		}
+		surf.DrawText(menuRect.x + 10, ry + 8, item.label, fg, 1)
+		if item.shortcut.Len() > 0 {
+			let sw = item.shortcut.Len() * theme.charW
+			surf.DrawText(menuRect.x + menuRect.w - sw - 10, ry + 8, item.shortcut, theme.textMuted, 1)
+		}
+		i += 1
+	}
+	_ = surf.PopClip()
+}
+
+// --- ToolBar & StatusBar ---
+
+pub fun DrawToolBar[S](var surf: S, bounds: Rect, title: String, theme: ThemeTokens) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surface)
+	surf.FillRect(NewRect(bounds.x, bounds.y + bounds.h - 1, bounds.w, 1), theme.border)
+	let ty = bounds.y + (if bounds.h > theme.charH {
+		(bounds.h - theme.charH) / 2
+	} else {
+		0
+	})
+	surf.DrawText(bounds.x + 12, ty, title, theme.text, 1)
+	_ = surf.PopClip()
+}
+
+pub fun DrawStatusBar[S](
+	var surf: S,
+	bounds: Rect,
+	leftText: String,
+	rightText: String,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surfaceAlt)
+	surf.FillRect(NewRect(bounds.x, bounds.y, bounds.w, 1), theme.border)
+	let ty = bounds.y + (if bounds.h > theme.charH {
+		(bounds.h - theme.charH) / 2
+	} else {
+		0
+	})
+	surf.DrawText(bounds.x + 10, ty, leftText, theme.textMuted, 1)
+	if rightText.Len() > 0 {
+		let rw = rightText.Len() * theme.charW
+		surf.DrawText(bounds.x + bounds.w - rw - 10, ty, rightText, theme.textMuted, 1)
+	}
+	_ = surf.PopClip()
+}
+
+// --- Modal / Dialog (with scrim & focus trap indicator) ---
+
+pub fun DrawModal[S](
+	var surf: S,
+	viewport: Rect,
+	dialogW: I64,
+	dialogH: I64,
+	title: String,
+	message: String,
+	open: Bool,
+	theme: ThemeTokens,
+) -> Rect where S: UiSurface {
+	if !open || viewport.IsEmpty() {
+		return NewRect(0, 0, 0, 0)
+	}
+	surf.FillRect(viewport, theme.scrim)
+	let w = if dialogW > viewport.w - 32 {
+		if viewport.w > 32 {
+			viewport.w - 32
+		} else {
+			viewport.w
+		}
+	} else {
+		dialogW
+	}
+	let h = if dialogH > viewport.h - 32 {
+		if viewport.h > 32 {
+			viewport.h - 32
+		} else {
+			viewport.h
+		}
+	} else {
+		dialogH
+	}
+	let dRect = NewRect(viewport.x + (viewport.w - w) / 2, viewport.y + (viewport.h - h) / 2, w, h)
+	if surf.PushClip(dRect) {
+		surf.FillRect(dRect, theme.surface)
+		surf.StrokeRect(dRect, theme.accent, 1)
+		surf.FillRect(NewRect(dRect.x, dRect.y, dRect.w, 32), theme.surfaceAlt)
+		surf.DrawText(dRect.x + 12, dRect.y + 12, title, theme.text, 1)
+		surf.DrawText(dRect.x + 12, dRect.y + 46, message, theme.textMuted, 1)
+		_ = surf.PopClip()
+	}
+	dRect
+}
+
+// --- Bounded ToastQueue ---
+
+pub struct ToastItem {
+	pub message: String
+	pub tone: BadgeTone
+	pub ttlMs: I64
+}
+
+pub struct ToastQueue {
+	items: List[ToastItem]
+	capacity: I64
+}
+
+def ToastQueue {
+	pub fun New(capacity: I64) -> ToastQueue {
+		let cap = if capacity < 1 {
+			MAX_TOASTS
+		} else if capacity > MAX_TOASTS {
+			MAX_TOASTS
+		} else {
+			capacity
+		}
+		ToastQueue{ items: List[ToastItem].WithCapacity(cap); capacity: cap }
+	}
+
+	pub fun Push(var self, message: String, tone: BadgeTone, ttlMs: I64) {
+		if self.items.Len() >= self.capacity {
+			// Evict oldest toast when at capacity.
+			var i: I64 = 1
+			for i < self.items.Len() {
+				self.items[i - 1] = self.items[i]
+				i += 1
+			}
+			_ = self.items.Pop()
+		}
+		self.items.Push(ToastItem{
+			message: message
+			tone: tone
+			ttlMs: if ttlMs < 0 { 0 } else { ttlMs }
+		})
+	}
+
+	pub fun Tick(var self, deltaMs: I64) {
+		if deltaMs <= 0 {
+			return
+		}
+		var writeIdx: I64 = 0
+		var i: I64 = 0
+		for i < self.items.Len() {
+			let rem = self.items[i].ttlMs - deltaMs
+			if rem > 0 {
+				var item = self.items[i]
+				item.ttlMs = rem
+				self.items[writeIdx] = item
+				writeIdx += 1
+			}
+			i += 1
+		}
+		for self.items.Len() > writeIdx {
+			_ = self.items.Pop()
+		}
+	}
+
+	pub fun Len(self) -> I64 {
+		self.items.Len()
+	}
+
+	pub fun Draw[S](self, var surf: S, viewport: Rect, theme: ThemeTokens) where S: UiSurface {
+		let n = self.items.Len()
+		if n == 0 || viewport.IsEmpty() {
+			return
+		}
+		let toastW: I64 = if viewport.w < 260 {
+			viewport.w - 16
+		} else {
+			240
+		}
+		let toastH: I64 = 28
+		var i: I64 = 0
+		for i < n {
+			let item = self.items[i]
+			let tx = viewport.x + viewport.w - toastW - 12
+			let ty = viewport.y + viewport.h - 12 - (n - i) * (toastH + 6)
+			let r = NewRect(tx, ty, toastW, toastH)
+			surf.FillRect(r, theme.surface)
+			surf.FillRect(NewRect(tx, ty, 4, toastH), ToneColor(theme, item.tone))
+			surf.StrokeRect(r, theme.border, 1)
+			surf.DrawText(tx + 12, ty + 10, item.message, theme.text, 1)
+			i += 1
+		}
+	}
+}

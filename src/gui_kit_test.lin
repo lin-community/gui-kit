@@ -1,0 +1,324 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Test
+fun TestSurfaceSafetyBoundsAndClipStack(t: ^testing.Test) {
+	// 0x0 surface safely accepts every draw call with zero panic.
+	var empty = SoftwareSurface.New(0, 0)
+	t.Equal(empty.Width(), 0)
+	t.Equal(empty.Height(), 0)
+	empty.Clear(Rgb(255u8, 0u8, 0u8))
+	empty.FillRect(NewRect(0, 0, 100, 100), Rgb(0u8, 255u8, 0u8))
+	empty.StrokeRect(NewRect(-10, -10, 50, 50), Rgb(0u8, 0u8, 255u8), 2)
+	empty.DrawLine(-100, -100, 100000, 100000, Rgb(255u8, 255u8, 255u8))
+	empty.DrawText(0, 0, "hello", Rgb(255u8, 255u8, 255u8), 1)
+	empty.BlitRgba(NewRect(0, 0, 10, 10), 0, 0, [])
+	t.Equal(empty.NonZeroPixelCount(), 0)
+
+	// Negative and oversized dimensions clamp safely (no OOM).
+	let neg = SoftwareSurface.New(-50, -10)
+	t.Equal(neg.Width(), 0)
+	t.Equal(neg.Height(), 0)
+	let huge = SoftwareSurface.New(100000, 100000)
+	t.Equal(huge.Width(), 0) // exceeds MAX_SURFACE_PIXELS
+
+	// Overflow coordinates on valid surface.
+	var surf = SoftwareSurface.New(64, 64)
+	surf.Clear(Rgb(10u8, 20u8, 30u8))
+	surf.FillRect(NewRect(-100, -100, 2147483647, 2147483647), Rgb(255u8, 0u8, 0u8))
+	t.Equal(surf.PixelAt(0, 0), Rgb(255u8, 0u8, 0u8))
+	t.Equal(surf.PixelAt(63, 63), Rgb(255u8, 0u8, 0u8))
+	surf.FillRect(NewRect(9223372036854775800, 9223372036854775800, 100, 100), Rgb(0u8, 255u8, 0u8))
+	surf.DrawLine(-99999, -99999, 2147483647, 2147483647, Rgb(0u8, 0u8, 255u8))
+	t.Equal(surf.PixelAt(0, 0), Rgb(0u8, 0u8, 255u8))
+
+	// Clip stack overflow (> 64) and underflow guards.
+	t.Assert(!surf.PopClip())
+	var i: I64 = 0
+	for i < MAX_CLIP_DEPTH {
+		t.Assert(surf.PushClip(NewRect(0, 0, 64, 64)))
+		i += 1
+	}
+	t.Assert(!surf.PushClip(NewRect(0, 0, 32, 32)))
+	t.Equal(surf.ClipDepth(), MAX_CLIP_DEPTH)
+	i = 0
+	for i < MAX_CLIP_DEPTH {
+		t.Assert(surf.PopClip())
+		i += 1
+	}
+	t.Assert(!surf.PopClip())
+}
+
+@Test
+fun TestBlendOverDrawCmdBufferAndDeterministicHash(t: ^testing.Test) {
+	let opaque = Rgb(10u8, 20u8, 30u8)
+	let src = Rgba(200u8, 100u8, 50u8, 128u8)
+	let blended = BlendOver(opaque, src)
+	t.Assert(ColorA(blended) == 255u8)
+	t.Assert(ColorR(blended) > 90u8 && ColorR(blended) < 120u8)
+
+	var cmd = DrawCmdBuffer.New(32)
+	let theme = DefaultThemeTokens(.Dark)
+	cmd.PushClear(theme.bg)
+	cmd.PushClip(NewRect(4, 4, 88, 56))
+	cmd.PushFillRect(NewRect(0, 0, 96, 64), theme.accent)
+	cmd.PushStrokeRect(NewRect(8, 8, 80, 48), theme.border, 1)
+	cmd.PushLine(10, 10, 80, 50, theme.text)
+	cmd.PushText(12, 18, "LIN-GUI", theme.accentText, 1)
+	cmd.PushPopClip()
+
+	var s1 = SoftwareSurface.New(96, 64)
+	cmd.FlushToSurface(var s1)
+	// Corner outside clip stays background color.
+	t.Equal(s1.PixelAt(0, 0), theme.bg)
+	// Inside clip is accent.
+	t.Equal(s1.PixelAt(5, 5), theme.accent)
+
+	var s2 = SoftwareSurface.New(96, 64)
+	cmd.FlushToSurface(var s2)
+	t.Equal(s1.FramebufferHash64(), s2.FramebufferHash64())
+
+	// Reset retains reusable command buffer.
+	cmd.Reset()
+	t.Equal(cmd.Len(), 0)
+}
+
+@Test
+fun TestLayoutSplitDockAndFocusRing(t: ^testing.Test) {
+	let items: List[FlexItem] = [
+		FlexFixed("nav", 200),
+		FlexGrow("main", 100, 2, 100, 0),
+		FlexGrow("side", 100, 1, 80, 300),
+	]
+	let rects: List[Rect] = []
+	LayoutHStack(NewRect(0, 0, 1000, 600), EdgesAll(10), 10, items.AsSlice(), rects)
+	t.Equal(rects.Len(), 3)
+	t.Equal(rects[0].w, 200)
+	t.Assert(rects[2].w <= 300) // maxSize respected
+
+	let vrects: List[Rect] = []
+	LayoutVStack(NewRect(0, 0, 400, 300), EdgesXY(0, 10), 5, items.AsSlice(), vrects)
+	t.Equal(vrects.Len(), 3)
+	t.Equal(vrects[0].y, 10)
+
+	let grid: List[Rect] = []
+	LayoutGrid(NewRect(0, 0, 320, 220), 3, 2, 10, EdgesAll(0), grid)
+	t.Equal(grid.Len(), 6)
+	t.Equal(grid[0].w, 100)
+	t.Equal(grid[0].h, 105)
+
+	// SplitPane min-size clamping.
+	let sp = ComputeSplitPane(NewRect(0, 0, 400, 300), true, 0.01, 4, 120, 120)
+	t.Equal(sp.first.w, 120)
+	t.Equal(sp.second.w, 276)
+
+	// DockPanel collapse.
+	let dock = ComputeDockLayout(NewRect(0, 0, 800, 600), DockConfig{
+		topH: 40
+		bottomH: 24
+		leftW: 200
+		rightW: 180
+		showTop: true
+		showBottom: true
+		showLeft: true
+		showRight: false
+	})
+	t.Equal(dock.top.h, 40)
+	t.Equal(dock.right.w, 0)
+	t.Equal(dock.center.w, 600)
+	t.Equal(dock.center.h, 536)
+
+	// UiState focus ring traversal + Shift+Tab + dirty rect union.
+	var st = UiState.New()
+	st.RegisterFocusable("a")
+	st.RegisterFocusable("b")
+	st.RegisterFocusable("c")
+	st.HandleEvent(.KeyDown(KEY_TAB, 0))
+	t.Equal(st.focusedId, "a")
+	st.HandleEvent(.KeyDown(KEY_TAB, 0))
+	t.Equal(st.focusedId, "b")
+	st.HandleEvent(.KeyDown(KEY_TAB, MOD_SHIFT))
+	t.Equal(st.focusedId, "a")
+	st.MarkDirty(NewRect(10, 10, 20, 20))
+	st.MarkDirty(NewRect(50, 50, 10, 10))
+	t.Assert(st.hasDirty)
+	t.Equal(st.dirtyRect.w, 50)
+	t.Equal(st.dirtyRect.h, 50)
+	st.ClearDirty()
+	t.Assert(!st.hasDirty)
+}
+
+@Test
+fun TestTextInputLimitsAndAll16WidgetClasses(t: ^testing.Test) {
+	// TextInput maxLen clamping & editing.
+	var ti = TextInputState.New("abc", 5, true)
+	ti.Insert("defghijk")
+	t.Equal(ti.value, "abcde")
+	t.Equal(ti.DisplayText(), "*****")
+	ti.Backspace()
+	t.Equal(ti.value, "abcd")
+	ti.MoveLeft()
+	ti.Insert("X")
+	t.Equal(ti.value, "abcXd")
+	ti.SelectAll()
+	t.Equal(ti.selEnd, 5)
+
+	// Render all 16 widget classes onto a deterministic SoftwareSurface.
+	var surf = SoftwareSurface.New(640, 480)
+	let dark = DefaultThemeTokens(.Dark)
+	let light = DefaultThemeTokens(.Light)
+	surf.Clear(dark.bg)
+
+	DrawMenuBar(var surf, NewRect(0, 0, 640, 24), ["File", "Edit", "View"], 0, dark)
+	DrawToolBar(var surf, NewRect(0, 24, 640, 32), "lin-studio", dark)
+	DrawTabs(
+		var surf,
+		NewRect(0, 56, 640, 28),
+		[
+			TabEntry{ id: "t1"; label: "Main"; closable: true },
+			TabEntry{ id: "t2"; label: "Logs"; closable: false },
+		],
+		0,
+		dark,
+	)
+	DrawLabel(var surf, NewRect(12, 92, 120, 18), "Status:", dark.text)
+	DrawBadge(var surf, NewRect(70, 92, 64, 18), "LIVE", .Success, dark)
+	DrawButton(
+		var surf,
+		NewRect(148, 90, 96, 26),
+		"Deploy",
+		.Primary,
+		ButtonState{
+			hovered: false
+			active: false
+			focused: true
+			disabled: false
+		},
+		dark,
+	)
+	DrawToggleSwitch(var surf, NewRect(260, 94, 40, 20), true, false, dark)
+	DrawCheckbox(var surf, NewRect(312, 94, 100, 20), true, "Auto", false, dark)
+	DrawRadioGroup(var surf, NewRect(12, 124, 120, 48), ["Fast", "Safe"], 1, light)
+	DrawTextInput(var surf, NewRect(148, 124, 180, 26), ti, true, dark)
+	DrawTextArea(var surf, NewRect(148, 158, 220, 54), ["line 1", "line 2", "line 3"], 0, true, dark)
+	DrawSelect(var surf, NewRect(380, 124, 120, 26), ["Node-1", "Node-2"], 0, true, dark)
+	DrawProgressBar(var surf, NewRect(12, 190, 120, 12), 75.0, 100.0, .Accent, dark)
+	DrawSlider(var surf, NewRect(12, 210, 120, 20), 0.5, 0.0, 1.0, true, dark)
+	DrawSplitter(var surf, NewRect(374, 240, 4, 120), true, dark)
+	DrawContextMenu(
+		var surf,
+		400,
+		210,
+		160,
+		[
+			MenuItem{
+				id: "c"
+				label: "Copy"
+				shortcut: "Cmd+C"
+				disabled: false
+			},
+		],
+		0,
+		true,
+		dark,
+	)
+	DrawStatusBar(var surf, NewRect(0, 456, 640, 24), "Ready", "100%", dark)
+
+	let sampleTex: List[U32] = [
+		Rgb(255u8, 0u8, 0u8), Rgb(0u8, 255u8, 0u8), Rgb(0u8, 0u8, 255u8), Rgb(255u8, 255u8, 0u8),
+	]
+	DrawCanvasViewport(var surf, NewRect(12, 240, 160, 100), 2, 2, sampleTex.AsSlice(), dark)
+
+	let tracks: List[TimelineTrack] = [
+		TimelineTrack{
+			label: "Video"
+			startMs: 100
+			endMs: 800
+			color: dark.accent
+		},
+		TimelineTrack{
+			label: "Audio"
+			startMs: 0
+			endMs: 1000
+			color: dark.success
+		},
+	]
+	DrawTimelineScrubber(var surf, NewRect(12, 350, 340, 64), 1000, 450, 1.0, tracks.AsSlice(), dark)
+
+	var toasts = ToastQueue.New(2)
+	toasts.Push("First", .Info, 500)
+	toasts.Push("Second", .Success, 1500)
+	toasts.Push("Third", .Warning, 2000) // evicts "First"
+	t.Equal(toasts.Len(), 2)
+	toasts.Tick(1600) // evicts "Second"
+	t.Equal(toasts.Len(), 1)
+	toasts.Draw(var surf, NewRect(0, 0, 640, 480), dark)
+
+	let modalRect = DrawModal(var surf, NewRect(0, 0, 640, 480), 240, 120, "Confirm", "Proceed?", true, dark)
+	t.Assert(!modalRect.IsEmpty())
+	t.Assert(surf.NonZeroPixelCount() > 100000)
+	t.Equal(surf.ClipDepth(), 0)
+}
+
+@Test
+fun TestVirtualList100kDataTableAndTreeViewDepthLimit(t: ^testing.Test) {
+	var surf = SoftwareSurface.New(400, 220)
+	let theme = DefaultThemeTokens(.Dark)
+	surf.Clear(theme.bg)
+
+	// VirtualList with 100,000 rows renders ONLY visible window (< 20 rows).
+	let rendered = DrawVirtualList(
+		var surf,
+		NewRect(0, 0, 400, 200),
+		100000,
+		20,
+		500000,
+		25001,
+		{ (i) => "item-" + i.ToString() },
+		theme,
+	)
+	t.Assert(rendered > 0 && rendered <= 12)
+	t.Equal(surf.ClipDepth(), 0)
+
+	// DataTable empty state and normal rows.
+	let cols: List[DataColumn] = [
+		DataColumn{ label: "Node"; width: 120 },
+		DataColumn{ label: "State"; width: 80 },
+	]
+	t.Equal(
+		DrawDataTable(var surf, NewRect(0, 0, 300, 120), cols.AsSlice(), [], 22, 0, 0, true, -1, "Empty!", theme),
+		0,
+	)
+	let rows: List[DataTableRow] = [
+		DataTableRow{ cells: ["edge-1", "OK"] },
+		DataTableRow{ cells: ["edge-2", "WARN"] },
+	]
+	t.Equal(
+		DrawDataTable(var surf, NewRect(0, 0, 300, 120), cols.AsSlice(), rows.AsSlice(), 22, 0, 0, true, 1, "", theme),
+		2,
+	)
+
+	// TreeView 100-level deep nesting bomb clamped at HARD_TREE_MAX_DEPTH = 64.
+	var deep = TreeNode{
+		id: "leaf"
+		label: "leaf"
+		expanded: true
+		selected: false
+		children: []
+	}
+	var i: I64 = 0
+	for i < 100 {
+		deep = TreeNode{
+			id: "n-" + i.ToString()
+			label: "n-" + i.ToString()
+			expanded: true
+			selected: false
+			children: [deep]
+		}
+		i += 1
+	}
+	let drawn = DrawTreeView(var surf, NewRect(0, 0, 400, 2000), [deep].AsSlice(), 18, 500, theme)
+	t.Assert(drawn <= HARD_TREE_MAX_DEPTH + 1)
+	t.Equal(surf.ClipDepth(), 0)
+}

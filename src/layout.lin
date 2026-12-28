@@ -1,0 +1,353 @@
+//! Flex/Grid layout engine, unified input events, focus ring, and dirty-region UI state.
+
+/// Box spacing edges (pixels).
+pub struct Edges {
+	pub top: I64
+	pub right: I64
+	pub bottom: I64
+	pub left: I64
+}
+
+pub fun EdgesAll(v: I64) -> Edges {
+	let e = if v < 0 { 0 } else { v }
+	Edges{
+		top: e
+		right: e
+		bottom: e
+		left: e
+	}
+}
+
+pub fun EdgesXY(h: I64, v: I64) -> Edges {
+	let hh = if h < 0 { 0 } else { h }
+	let vv = if v < 0 { 0 } else { v }
+	Edges{
+		top: vv
+		right: hh
+		bottom: vv
+		left: hh
+	}
+}
+
+pub enum Align {
+	Start
+	Center
+	End
+	Stretch
+}
+
+pub enum Justify {
+	Start
+	Center
+	End
+	SpaceBetween
+}
+
+/// Flex layout child specification.
+pub struct FlexItem {
+	pub id: String
+	pub basis: I64
+	pub grow: I64
+	pub minSize: I64
+	pub maxSize: I64
+}
+
+pub fun FlexFixed(id: String, basis: I64) -> FlexItem {
+	let b = if basis < 0 { 0 } else { basis }
+	FlexItem{
+		id: id
+		basis: b
+		grow: 0
+		minSize: b
+		maxSize: b
+	}
+}
+
+pub fun FlexGrow(id: String, basis: I64, grow: I64, minSize: I64, maxSize: I64) -> FlexItem {
+	FlexItem{
+		id: id
+		basis: if basis < 0 { 0 } else { basis }
+		grow: if grow < 0 { 0 } else { grow }
+		minSize: if minSize < 0 { 0 } else { minSize }
+		maxSize: maxSize
+	}
+}
+
+fun ClampItemSize(item: FlexItem, raw: I64) -> I64 {
+	var s = if raw < 0 { 0 } else { raw }
+	if s < item.minSize {
+		s = item.minSize
+	}
+	if item.maxSize > 0 && s > item.maxSize {
+		s = item.maxSize
+	}
+	s
+}
+
+/// Computes horizontal flex layout rects into `out` (clears and reuses capacity).
+pub fun LayoutHStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem], out: List[Rect]) {
+	out.Clear()
+	let n = items.Len()
+	if n == 0 {
+		return
+	}
+	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
+	let effGap = if gap < 0 { 0 } else { gap }
+	let totalGap = if n > 1 { effGap * (n - 1) } else { 0 }
+
+	var baseSum: I64 = 0
+	var growSum: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		baseSum += items[i].basis
+		growSum += items[i].grow
+		i += 1
+	}
+
+	let avail = inner.w - totalGap
+	let extra = if avail > baseSum { avail - baseSum } else { 0 }
+	var curX = inner.x
+	i = 0
+	for i < n {
+		let item = items[i]
+		let add = if growSum > 0 && item.grow > 0 {
+			extra * item.grow / growSum
+		} else {
+			0
+		}
+		let w = ClampItemSize(item, item.basis + add)
+		out.Push(NewRect(curX, inner.y, w, inner.h))
+		curX += w + effGap
+		i += 1
+	}
+}
+
+/// Computes vertical flex layout rects into `out` (clears and reuses capacity).
+pub fun LayoutVStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem], out: List[Rect]) {
+	out.Clear()
+	let n = items.Len()
+	if n == 0 {
+		return
+	}
+	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
+	let effGap = if gap < 0 { 0 } else { gap }
+	let totalGap = if n > 1 { effGap * (n - 1) } else { 0 }
+
+	var baseSum: I64 = 0
+	var growSum: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		baseSum += items[i].basis
+		growSum += items[i].grow
+		i += 1
+	}
+
+	let avail = inner.h - totalGap
+	let extra = if avail > baseSum { avail - baseSum } else { 0 }
+	var curY = inner.y
+	i = 0
+	for i < n {
+		let item = items[i]
+		let add = if growSum > 0 && item.grow > 0 {
+			extra * item.grow / growSum
+		} else {
+			0
+		}
+		let h = ClampItemSize(item, item.basis + add)
+		out.Push(NewRect(inner.x, curY, inner.w, h))
+		curY += h + effGap
+		i += 1
+	}
+}
+
+/// Computes a uniform `cols × rows` grid into `out` (clears and reuses capacity).
+pub fun LayoutGrid(bounds: Rect, cols: I64, rows: I64, gap: I64, pad: Edges, out: List[Rect]) {
+	out.Clear()
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
+	let effGap = if gap < 0 { 0 } else { gap }
+	let cellW = (inner.w - effGap * (cols - 1)) / cols
+	let cellH = (inner.h - effGap * (rows - 1)) / rows
+	let cw = if cellW < 0 { 0 } else { cellW }
+	let ch = if cellH < 0 { 0 } else { cellH }
+	var r: I64 = 0
+	for r < rows {
+		let y = inner.y + r * (ch + effGap)
+		var c: I64 = 0
+		for c < cols {
+			let x = inner.x + c * (cw + effGap)
+			out.Push(NewRect(x, y, cw, ch))
+			c += 1
+		}
+		r += 1
+	}
+}
+
+// --- InputEvent & UiState ---
+
+pub const KEY_TAB: I64 = 9
+pub const KEY_ENTER: I64 = 13
+pub const KEY_ESCAPE: I64 = 27
+pub const KEY_BACKSPACE: I64 = 8
+pub const KEY_LEFT: I64 = 37
+pub const KEY_UP: I64 = 38
+pub const KEY_RIGHT: I64 = 39
+pub const KEY_DOWN: I64 = 40
+
+pub const MOD_SHIFT: I64 = 1
+pub const MOD_CTRL: I64 = 2
+pub const MOD_ALT: I64 = 4
+
+/// Unified platform-independent desktop input event.
+pub enum InputEvent {
+	MouseMove(I64, I64)
+	MouseDown(I64, I64, I64) // x, y, button
+	MouseUp(I64, I64, I64) // x, y, button
+	MouseWheel(I64, I64, I64) // x, y, deltaY
+	KeyDown(I64, I64) // keyCode, modifiers
+	TextInput(String)
+}
+
+/// Centralized interaction state: pointer, hover/active/focus ring, scroll, and dirty rect.
+pub struct UiState {
+	pub mouseX: I64
+	pub mouseY: I64
+	pub mouseDown: Bool
+	pub hoveredId: String
+	pub activeId: String
+	pub focusedId: String
+	pub focusOrder: List[String]
+	pub scrollY: I64
+	pub dirtyRect: Rect
+	pub hasDirty: Bool
+}
+
+def UiState {
+	pub fun New() -> UiState {
+		UiState{
+			mouseX: 0
+			mouseY: 0
+			mouseDown: false
+			hoveredId: ""
+			activeId: ""
+			focusedId: ""
+			focusOrder: []
+			scrollY: 0
+			dirtyRect: NewRect(0, 0, 0, 0)
+			hasDirty: false
+		}
+	}
+
+	pub fun RegisterFocusable(var self, id: String) {
+		if id.Len() == 0 {
+			return
+		}
+		var i: I64 = 0
+		for i < self.focusOrder.Len() {
+			if self.focusOrder[i] == id {
+				return
+			}
+			i += 1
+		}
+		self.focusOrder.Push(id)
+	}
+
+	pub fun ClearFocusOrder(var self) {
+		self.focusOrder.Clear()
+	}
+
+	pub fun FocusNext(var self) {
+		let n = self.focusOrder.Len()
+		if n == 0 {
+			return
+		}
+		var idx: I64 = -1
+		var i: I64 = 0
+		for i < n {
+			if self.focusOrder[i] == self.focusedId {
+				idx = i
+				break
+			}
+			i += 1
+		}
+		let next = if idx < 0 || idx + 1 >= n { 0 } else { idx + 1 }
+		self.focusedId = self.focusOrder[next]
+	}
+
+	pub fun FocusPrev(var self) {
+		let n = self.focusOrder.Len()
+		if n == 0 {
+			return
+		}
+		var idx: I64 = -1
+		var i: I64 = 0
+		for i < n {
+			if self.focusOrder[i] == self.focusedId {
+				idx = i
+				break
+			}
+			i += 1
+		}
+		let prev = if idx <= 0 { n - 1 } else { idx - 1 }
+		self.focusedId = self.focusOrder[prev]
+	}
+
+	pub fun MarkDirty(var self, rect: Rect) {
+		if rect.IsEmpty() {
+			return
+		}
+		if !self.hasDirty {
+			self.dirtyRect = rect
+			self.hasDirty = true
+		} else {
+			self.dirtyRect = self.dirtyRect.Union(rect)
+		}
+	}
+
+	pub fun ClearDirty(var self) {
+		self.hasDirty = false
+		self.dirtyRect = NewRect(0, 0, 0, 0)
+	}
+
+	pub fun HandleEvent(var self, ev: InputEvent) {
+		match ev {
+			.MouseMove(x, y) => {
+				self.mouseX = x
+				self.mouseY = y
+			}
+			.MouseDown(x, y, _) => {
+				self.mouseX = x
+				self.mouseY = y
+				self.mouseDown = true
+				self.activeId = self.hoveredId
+				if self.hoveredId.Len() > 0 {
+					self.focusedId = self.hoveredId
+				}
+			}
+			.MouseUp(x, y, _) => {
+				self.mouseX = x
+				self.mouseY = y
+				self.mouseDown = false
+				self.activeId = ""
+			}
+			.MouseWheel(_, _, dy) => {
+				let next = self.scrollY + dy
+				self.scrollY = if next < 0 { 0 } else { next }
+			}
+			.KeyDown(code, mods) => {
+				if code == KEY_TAB {
+					if (mods & MOD_SHIFT) != 0 {
+						self.FocusPrev()
+					} else {
+						self.FocusNext()
+					}
+				} else if code == KEY_ESCAPE {
+					self.activeId = ""
+				}
+			}
+			.TextInput(_) => {}
+		}
+	}
+}

@@ -1,0 +1,184 @@
+//! Packed RGBA8888 `Color` helpers and Lin Cyan Editorial dual-theme tokens
+//! aligned with `loom-ui` (`#0891b2` light / `#22d3ee` dark).
+
+/// Packs 8-bit `(r, g, b, a)` channels into a target-independent RGBA8888 `U32`.
+@Inline
+pub fun Rgba(r: U8, g: U8, b: U8, a: U8) -> U32 {
+	((r as U32) << 24u32) | ((g as U32) << 16u32) | ((b as U32) << 8u32) | (a as U32)
+}
+
+/// Packs opaque 8-bit `(r, g, b)` channels into RGBA8888 `U32` (`a = 255`).
+@Inline
+pub fun Rgb(r: U8, g: U8, b: U8) -> U32 {
+	Rgba(r, g, b, 255u8)
+}
+
+@Inline
+pub fun ColorR(c: U32) -> U8 {
+	((c >> 24u32) & 0xFFu32) as U8
+}
+
+@Inline
+pub fun ColorG(c: U32) -> U8 {
+	((c >> 16u32) & 0xFFu32) as U8
+}
+
+@Inline
+pub fun ColorB(c: U32) -> U8 {
+	((c >> 8u32) & 0xFFu32) as U8
+}
+
+@Inline
+pub fun ColorA(c: U32) -> U8 {
+	(c & 0xFFu32) as U8
+}
+
+@Inline
+pub fun WithAlpha(c: U32, alpha: U8) -> U32 {
+	(c & 0xFFFFFF00u32) | (alpha as U32)
+}
+
+/// Exact integer source-over alpha blending (`src` over `dst`).
+@Inline
+pub fun BlendOver(dst: U32, src: U32) -> U32 {
+	let sa = (src & 0xFFu32) as I64
+	if sa == 255 {
+		return src
+	}
+	if sa == 0 {
+		return dst
+	}
+	let inv = 255 - sa
+	let sr = ((src >> 24u32) & 0xFFu32) as I64
+	let sg = ((src >> 16u32) & 0xFFu32) as I64
+	let sb = ((src >> 8u32) & 0xFFu32) as I64
+	let dr = ((dst >> 24u32) & 0xFFu32) as I64
+	let dg = ((dst >> 16u32) & 0xFFu32) as I64
+	let db = ((dst >> 8u32) & 0xFFu32) as I64
+	let da = (dst & 0xFFu32) as I64
+	let r = (sr * sa + dr * inv + 127) / 255
+	let g = (sg * sa + dg * inv + 127) / 255
+	let b = (sb * sa + db * inv + 127) / 255
+	let a = sa + (da * inv + 127) / 255
+	Rgba(r as U8, g as U8, b as U8, (if a > 255 { 255 } else { a }) as U8)
+}
+
+/// Supported desktop theme modes.
+pub enum ThemeMode {
+	Dark
+	Light
+}
+
+def ThemeMode: Eq, ToString {
+	pub fun Eq(self, other: ThemeMode) -> Bool {
+		match self {
+			.Dark => match other {
+				.Dark => true
+				.Light => false
+			}
+			.Light => match other {
+				.Light => true
+				.Dark => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Dark => "dark"
+			.Light => "light"
+		}
+	}
+}
+
+/// Complete desktop color and metric tokens for Lin Cyan Editorial themes.
+pub struct ThemeTokens {
+	pub mode: ThemeMode
+	pub bg: U32
+	pub surface: U32
+	pub surfaceAlt: U32
+	pub surfaceHover: U32
+	pub border: U32
+	pub text: U32
+	pub textMuted: U32
+	pub accent: U32
+	pub accentHover: U32
+	pub accentText: U32
+	pub success: U32
+	pub warning: U32
+	pub danger: U32
+	pub info: U32
+	pub focusRing: U32
+	pub scrim: U32
+	pub radiusSm: I64
+	pub radiusMd: I64
+	pub spaceXs: I64
+	pub spaceSm: I64
+	pub spaceMd: I64
+	pub spaceLg: I64
+	pub charW: I64
+	pub charH: I64
+	pub lineHeight: I64
+}
+
+/// Returns the default Lin Cyan Editorial theme tokens for `mode`.
+pub fun DefaultThemeTokens(mode: ThemeMode) -> ThemeTokens {
+	match mode {
+		.Dark => ThemeTokens{
+			mode: .Dark
+			bg: Rgb(11u8, 17u8, 23u8) // #0b1117
+			surface: Rgb(17u8, 25u8, 35u8) // #111923
+			surfaceAlt: Rgb(24u8, 34u8, 48u8) // #182230
+			surfaceHover: Rgb(33u8, 45u8, 63u8) // #212d3f
+			border: Rgb(38u8, 51u8, 69u8) // #263345
+			text: Rgb(226u8, 232u8, 240u8) // #e2e8f0
+			textMuted: Rgb(148u8, 163u8, 184u8) // #94a3b8
+			accent: Rgb(34u8, 211u8, 238u8) // #22d3ee
+			accentHover: Rgb(6u8, 182u8, 212u8) // #06b6d4
+			accentText: Rgb(4u8, 47u8, 46u8) // #042f2e
+			success: Rgb(52u8, 211u8, 153u8) // #34d399
+			warning: Rgb(251u8, 191u8, 36u8) // #fbbf24
+			danger: Rgb(248u8, 113u8, 113u8) // #f87171
+			info: Rgb(56u8, 189u8, 248u8) // #38bdf8
+			focusRing: Rgba(34u8, 211u8, 238u8, 160u8)
+			scrim: Rgba(2u8, 6u8, 23u8, 180u8)
+			radiusSm: 4
+			radiusMd: 8
+			spaceXs: 4
+			spaceSm: 8
+			spaceMd: 12
+			spaceLg: 16
+			charW: 6
+			charH: 7
+			lineHeight: 14
+		}
+		.Light => ThemeTokens{
+			mode: .Light
+			bg: Rgb(246u8, 248u8, 250u8) // #f6f8fa
+			surface: Rgb(255u8, 255u8, 255u8) // #ffffff
+			surfaceAlt: Rgb(238u8, 242u8, 246u8) // #eef2f6
+			surfaceHover: Rgb(226u8, 232u8, 240u8) // #e2e8f0
+			border: Rgb(208u8, 215u8, 222u8) // #d0d7de
+			text: Rgb(15u8, 23u8, 42u8) // #0f172a
+			textMuted: Rgb(71u8, 85u8, 105u8) // #475569
+			accent: Rgb(8u8, 145u8, 178u8) // #0891b2
+			accentHover: Rgb(14u8, 116u8, 144u8) // #0e7490
+			accentText: Rgb(255u8, 255u8, 255u8) // #ffffff
+			success: Rgb(5u8, 150u8, 105u8) // #059669
+			warning: Rgb(217u8, 119u8, 6u8) // #d97706
+			danger: Rgb(220u8, 38u8, 38u8) // #dc2626
+			info: Rgb(2u8, 132u8, 199u8) // #0284c7
+			focusRing: Rgba(8u8, 145u8, 178u8, 140u8)
+			scrim: Rgba(15u8, 23u8, 42u8, 140u8)
+			radiusSm: 4
+			radiusMd: 8
+			spaceXs: 4
+			spaceSm: 8
+			spaceMd: 12
+			spaceLg: 16
+			charW: 6
+			charH: 7
+			lineHeight: 14
+		}
+	}
+}

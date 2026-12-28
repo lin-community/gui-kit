@@ -1,0 +1,97 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+fun MakeBenchFlexItems(n: I64) -> List[FlexItem] {
+	let items = List[FlexItem].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		if i % 3 == 0 {
+			items.Push(FlexFixed("f", 24))
+		} else {
+			items.Push(FlexGrow("g", 10, 1, 8, 200))
+		}
+		i += 1
+	}
+	items
+}
+
+fun MakeBenchFrame720p() -> List[U32] {
+	let w: I64 = 1280
+	let h: I64 = 720
+	let total = w * h
+	let px = List[U32].WithCapacity(total)
+	var i: I64 = 0
+	for i < total {
+		let v = (i & 255) as U8
+		px.Push(Rgb(v, ((i >> 8) & 255) as U8, 128u8))
+		i += 1
+	}
+	px
+}
+
+@Bench
+fun BenchLayout1000Nodes(b: ^testing.Bench) {
+	let items = MakeBenchFlexItems(1000)
+	let out = List[Rect].WithCapacity(1000)
+	let bounds = NewRect(0, 0, 4000, 800)
+	let pad = EdgesAll(8)
+	b.Iter { =>
+		LayoutHStack(bounds, pad, 2, items.AsSlice(), out)
+		b.Keep(out[999].x)
+	}
+}
+
+@Bench
+fun BenchVirtualList100kRender(b: ^testing.Bench) {
+	let surf = box SoftwareSurface.New(640, 480)
+	let theme = DefaultThemeTokens(.Dark)
+	let bounds = NewRect(0, 0, 640, 480)
+	b.Iter { =>
+		let count = DrawVirtualList(
+			var *surf,
+			bounds,
+			100000,
+			24,
+			240000,
+			10003,
+			{ (_) => "service-node-active" },
+			theme,
+		)
+		b.Keep(count)
+	}
+}
+
+@Bench
+fun BenchSoftwareRaster720pDashboard(b: ^testing.Bench) {
+	let surf = box SoftwareSurface.New(1280, 720)
+	let theme = DefaultThemeTokens(.Dark)
+	var cmd = DrawCmdBuffer.New(64)
+	cmd.PushClear(theme.bg)
+	cmd.PushFillRect(NewRect(0, 0, 220, 720), theme.surface)
+	cmd.PushFillRect(NewRect(220, 0, 1060, 48), theme.surfaceAlt)
+	cmd.PushFillRect(NewRect(236, 64, 330, 120), theme.surface)
+	cmd.PushFillRect(NewRect(582, 64, 330, 120), theme.surface)
+	cmd.PushFillRect(NewRect(928, 64, 336, 120), theme.surface)
+	cmd.PushFillRect(NewRect(236, 200, 1028, 480), theme.surface)
+	cmd.PushStrokeRect(NewRect(236, 200, 1028, 480), theme.border, 1)
+	cmd.PushText(248, 16, "lin-cloud dashboard", theme.text, 2)
+	cmd.PushText(252, 84, "QPS: 142,800", theme.accent, 2)
+	b.SetBytes(1280 * 720 * 4)
+	b.Iter { =>
+		cmd.FlushToSurface(var *surf)
+		b.Keep(surf.PixelAt(300, 300))
+	}
+}
+
+@Bench
+fun BenchBlitRgba720pFrame(b: ^testing.Bench) {
+	let surf = box SoftwareSurface.New(1280, 720)
+	let frame = MakeBenchFrame720p()
+	let dst = NewRect(0, 0, 1280, 720)
+	b.SetBytes(1280 * 720 * 4)
+	b.Iter { =>
+		surf.BlitRgba(dst, 1280, 720, frame.AsSlice())
+		b.Keep(surf.PixelAt(640, 360))
+	}
+}

@@ -1,0 +1,10 @@
+[package]
+name = "gui-kit"
+version = "0.1.0"
+lin = ">=0.22.0"
+entry = "src"
+description = "Pure-Lin zero-dependency native desktop composite UI widget library with UiSurface DIP trait and deterministic SoftwareSurface."
+description_zh = "纯 Lin 零依赖原生桌面复合 UI 组件库，内置 UiSurface 依赖倒置 Trait 与确定性无头 SoftwareSurface 光栅后端。"
+license = "Apache-2.0"
+
+[dependencies]

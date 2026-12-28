@@ -1,0 +1,367 @@
+//! Heavyweight data and media widgets:
+//! `VirtualList` (`O(visible)` windowing), `DataTable`, `TreeView` (depth-capped),
+//! `CanvasViewport` (`BlitRgba`), and `TimelineScrubber`.
+
+/// Hard maximum recursion depth for desktop `TreeView` (defends against nesting DoS bombs).
+pub const HARD_TREE_MAX_DEPTH: I64 = 64
+
+/// Computed visible range `[start, end)` for windowed rendering.
+pub struct VisibleRange {
+	pub start: I64
+	pub end: I64
+}
+
+/// Computes the exact `O(1)` visible slice `[start, end)` for `totalItems` rows.
+pub fun ComputeVisibleRange(totalItems: I64, rowHeight: I64, scrollY: I64, viewportH: I64) -> VisibleRange {
+	if totalItems <= 0 || rowHeight <= 0 || viewportH <= 0 {
+		return VisibleRange{ start: 0; end: 0 }
+	}
+	let sy = if scrollY < 0 { 0 } else { scrollY }
+	let first = sy / rowHeight
+	if first >= totalItems {
+		return VisibleRange{ start: totalItems; end: totalItems }
+	}
+	let count = (viewportH + rowHeight - 1) / rowHeight + 1
+	let rem = totalItems - first
+	let take = if count > rem { rem } else { count }
+	VisibleRange{ start: first; end: first + take }
+}
+
+// --- VirtualList (O(visible) windowed rendering, handles 100k+ items in microseconds) ---
+
+/// Draws only the visible rows from `totalItems` using `getLabel(rowIdx)`.
+/// Returns the number of rows actually rendered (strictly `O(viewportH / rowHeight)`).
+pub fun DrawVirtualList[S](
+	var surf: S,
+	bounds: Rect,
+	totalItems: I64,
+	rowHeight: I64,
+	scrollY: I64,
+	selectedIdx: I64,
+	getLabel: (I64) -> String,
+	theme: ThemeTokens,
+) -> I64 where S: UiSurface {
+	if bounds.IsEmpty() || rowHeight <= 0 || !surf.PushClip(bounds) {
+		return 0
+	}
+	surf.FillRect(bounds, theme.surface)
+	let range = ComputeVisibleRange(totalItems, rowHeight, scrollY, bounds.h)
+	let sy = if scrollY < 0 { 0 } else { scrollY }
+	var rendered: I64 = 0
+	var i = range.start
+	for i < range.end {
+		let y = bounds.y + i * rowHeight - sy
+		let rowRect = NewRect(bounds.x, y, bounds.w, rowHeight)
+		if i == selectedIdx {
+			surf.FillRect(rowRect, WithAlpha(theme.accent, 60u8))
+		} else if i % 2 == 1 {
+			surf.FillRect(rowRect, theme.surfaceAlt)
+		}
+		let ty = y + (if rowHeight > theme.charH {
+			(rowHeight - theme.charH) / 2
+		} else {
+			0
+		})
+		surf.DrawText(bounds.x + 8, ty, getLabel(i), theme.text, 1)
+		rendered += 1
+		i += 1
+	}
+	_ = surf.PopClip()
+	rendered
+}
+
+// --- DataTable (windowed, sortable columns, row selection) ---
+
+pub struct DataColumn {
+	pub label: String
+	pub width: I64
+}
+
+pub struct DataTableRow {
+	pub cells: List[String]
+}
+
+pub fun DrawDataTable[S](
+	var surf: S,
+	bounds: Rect,
+	cols: Slice[DataColumn],
+	rows: Slice[DataTableRow],
+	rowHeight: I64,
+	scrollY: I64,
+	sortCol: I64,
+	sortAsc: Bool,
+	selectedRow: I64,
+	emptyText: String,
+	theme: ThemeTokens,
+) -> I64 where S: UiSurface {
+	if bounds.IsEmpty() || rowHeight <= 0 || !surf.PushClip(bounds) {
+		return 0
+	}
+	surf.FillRect(bounds, theme.surface)
+	let headerH: I64 = 26
+	let headerRect = NewRect(bounds.x, bounds.y, bounds.w, headerH)
+	surf.FillRect(headerRect, theme.surfaceAlt)
+	surf.FillRect(NewRect(bounds.x, bounds.y + headerH - 1, bounds.w, 1), theme.border)
+
+	var cx = bounds.x
+	var ci: I64 = 0
+	for ci < cols.Len() {
+		let col = cols[ci]
+		let w = if col.width < 24 { 24 } else { col.width }
+		let label = if ci == sortCol {
+			col.label + (if sortAsc { " ^" } else { " v" })
+		} else {
+			col.label
+		}
+		surf.DrawText(cx + 6, bounds.y + 9, label, theme.text, 1)
+		cx += w
+		ci += 1
+	}
+
+	let bodyRect = NewRect(bounds.x, bounds.y + headerH, bounds.w, if bounds.h > headerH {
+		bounds.h - headerH
+	} else {
+		0
+	})
+	if rows.Len() == 0 {
+		let msg = if emptyText.Len() > 0 {
+			emptyText
+		} else {
+			"No rows"
+		}
+		surf.DrawText(bodyRect.x + 12, bodyRect.y + 12, msg, theme.textMuted, 1)
+		_ = surf.PopClip()
+		return 0
+	}
+
+	let range = ComputeVisibleRange(rows.Len(), rowHeight, scrollY, bodyRect.h)
+	let sy = if scrollY < 0 { 0 } else { scrollY }
+	var rendered: I64 = 0
+	var ri = range.start
+	for ri < range.end {
+		let y = bodyRect.y + ri * rowHeight - sy
+		let rowRect = NewRect(bodyRect.x, y, bodyRect.w, rowHeight)
+		if ri == selectedRow {
+			surf.FillRect(rowRect, WithAlpha(theme.accent, 60u8))
+		} else if ri % 2 == 1 {
+			surf.FillRect(rowRect, theme.surfaceAlt)
+		}
+		let row = rows[ri]
+		cx = bodyRect.x
+		ci = 0
+		for ci < cols.Len() {
+			let w = if cols[ci].width < 24 {
+				24
+			} else {
+				cols[ci].width
+			}
+			let cell = if ci < row.cells.Len() {
+				row.cells[ci]
+			} else {
+				""
+			}
+			let ty = y + (if rowHeight > theme.charH {
+				(rowHeight - theme.charH) / 2
+			} else {
+				0
+			})
+			surf.DrawText(cx + 6, ty, cell, theme.text, 1)
+			cx += w
+			ci += 1
+		}
+		rendered += 1
+		ri += 1
+	}
+	_ = surf.PopClip()
+	rendered
+}
+
+// --- TreeView (depth-capped against nesting bombs) ---
+
+pub struct TreeNode {
+	pub id: String
+	pub label: String
+	pub expanded: Bool
+	pub selected: Bool
+	pub children: List[TreeNode]
+}
+
+fun DrawTreeNodeRec[S](
+	var surf: S,
+	node: TreeNode,
+	depth: I64,
+	maxDepth: I64,
+	bounds: Rect,
+	rowH: I64,
+	var curY: I64,
+	var drawn: I64,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if curY >= bounds.y + bounds.h {
+		return
+	}
+	if depth >= maxDepth {
+		surf.DrawText(bounds.x + 8 + depth * 12, curY + 5, "...", theme.textMuted, 1)
+		curY += rowH
+		drawn += 1
+		return
+	}
+	let indent = depth * 12
+	let rowRect = NewRect(bounds.x, curY, bounds.w, rowH)
+	if node.selected {
+		surf.FillRect(rowRect, WithAlpha(theme.accent, 65u8))
+	}
+	let prefix = if node.children.Len() > 0 {
+		if node.expanded { "v " } else { "> " }
+	} else {
+		"  "
+	}
+	let ty = curY + (if rowH > theme.charH {
+		(rowH - theme.charH) / 2
+	} else {
+		0
+	})
+	surf.DrawText(bounds.x + 6 + indent, ty, prefix + node.label, theme.text, 1)
+	curY += rowH
+	drawn += 1
+	if node.expanded && node.children.Len() > 0 {
+		var i: I64 = 0
+		for i < node.children.Len() {
+			DrawTreeNodeRec(var surf, node.children[i], depth + 1, maxDepth, bounds, rowH, var curY, var drawn, theme)
+			i += 1
+		}
+	}
+}
+
+/// Draws a depth-bounded `TreeView`; clamps `maxDepth` to `[1, HARD_TREE_MAX_DEPTH]`.
+pub fun DrawTreeView[S](
+	var surf: S,
+	bounds: Rect,
+	roots: Slice[TreeNode],
+	rowH: I64,
+	maxDepth: I64,
+	theme: ThemeTokens,
+) -> I64 where S: UiSurface {
+	if bounds.IsEmpty() || rowH <= 0 || !surf.PushClip(bounds) {
+		return 0
+	}
+	let effMax = if maxDepth < 1 {
+		32
+	} else if maxDepth > HARD_TREE_MAX_DEPTH {
+		HARD_TREE_MAX_DEPTH
+	} else {
+		maxDepth
+	}
+	surf.FillRect(bounds, theme.surface)
+	var curY = bounds.y
+	var drawn: I64 = 0
+	var i: I64 = 0
+	for i < roots.Len() {
+		DrawTreeNodeRec(var surf, roots[i], 0, effMax, bounds, rowH, var curY, var drawn, theme)
+		i += 1
+	}
+	_ = surf.PopClip()
+	drawn
+}
+
+// --- CanvasViewport (zero-alloc clipped BlitRgba for remote desktop / video frames) ---
+
+pub fun DrawCanvasViewport[S](
+	var surf: S,
+	bounds: Rect,
+	srcW: I64,
+	srcH: I64,
+	srcPixels: Slice[U32],
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.bg)
+	surf.BlitRgba(bounds, srcW, srcH, srcPixels)
+	surf.StrokeRect(bounds, theme.border, 1)
+	_ = surf.PopClip()
+}
+
+// --- TimelineScrubber (multi-track timeline with playhead & zoom clamp) ---
+
+pub struct TimelineTrack {
+	pub label: String
+	pub startMs: I64
+	pub endMs: I64
+	pub color: U32
+}
+
+pub fun DrawTimelineScrubber[S](
+	var surf: S,
+	bounds: Rect,
+	durationMs: I64,
+	playheadMs: I64,
+	zoom: F64,
+	tracks: Slice[TimelineTrack],
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surface)
+	surf.StrokeRect(bounds, theme.border, 1)
+	let dur = if durationMs <= 0 { 1 } else { durationMs }
+	let z = if zoom < 0.25 {
+		0.25
+	} else if zoom > 16.0 {
+		16.0
+	} else {
+		zoom
+	}
+	let labelW: I64 = 72
+	let trackAreaX = bounds.x + labelW
+	let trackAreaW = if bounds.w > labelW {
+		bounds.w - labelW
+	} else {
+		0
+	}
+	let scaledW = (trackAreaW as F64 * z) as I64
+	let trackH: I64 = 20
+
+	var i: I64 = 0
+	for i < tracks.Len() {
+		let tr = tracks[i]
+		let y = bounds.y + 8 + i * (trackH + 4)
+		if y >= bounds.y + bounds.h {
+			break
+		}
+		surf.DrawText(bounds.x + 6, y + 6, tr.label, theme.textMuted, 1)
+		let sRatio = if tr.startMs < 0 {
+			0.0
+		} else if tr.startMs > dur {
+			1.0
+		} else {
+			tr.startMs as F64 / dur as F64
+		}
+		let eRatio = if tr.endMs < tr.startMs {
+			sRatio
+		} else if tr.endMs > dur {
+			1.0
+		} else {
+			tr.endMs as F64 / dur as F64
+		}
+		let bx = trackAreaX + (scaledW as F64 * sRatio) as I64
+		let bw = (scaledW as F64 * (eRatio - sRatio)) as I64
+		surf.FillRect(NewRect(bx, y, if bw < 2 { 2 } else { bw }, trackH), tr.color)
+		i += 1
+	}
+
+	// Playhead cursor clamped to [0, dur].
+	let ph = if playheadMs < 0 {
+		0
+	} else if playheadMs > dur {
+		dur
+	} else {
+		playheadMs
+	}
+	let phRatio = ph as F64 / dur as F64
+	let phX = trackAreaX + (scaledW as F64 * phRatio) as I64
+	surf.FillRect(NewRect(phX, bounds.y, 2, bounds.h), theme.accent)
+	_ = surf.PopClip()
+}
