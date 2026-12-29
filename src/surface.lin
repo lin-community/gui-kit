@@ -3,6 +3,8 @@
 //!
 //! 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
 
+import core.simd
+
 /// Hard cap on clip stack nesting depth.
 pub const MAX_CLIP_DEPTH: I64 = 64
 
@@ -435,10 +437,17 @@ def SoftwareSurface {
 		let eh = if ok { h } else { 0 }
 		let count = ew * eh
 		let pixels = List[U32].WithCapacity(count)
-		var i: I64 = 0
-		for i < count {
-			pixels.Push(0u32)
-			i += 1
+		if count > 0 {
+			let zeros: Array[U32, 1024] = Array.Zero()
+			let zSlice = zeros[0..1024]
+			var rem = count
+			for rem >= 1024 {
+				pixels.AppendSlice(zSlice)
+				rem -= 1024
+			}
+			if rem > 0 {
+				pixels.AppendSlice(zeros[0..rem])
+			}
 		}
 		let full = NewRect(0, 0, ew, eh)
 		SoftwareSurface{
@@ -535,19 +544,35 @@ def SoftwareSurface: UiSurface {
 	}
 
 	pub fun Clear(var self, color: U32) {
-		let px = self.pixels.AsSlice()
-		let n = px.Len()
-		var i: I64 = 0
-		for n - i >= 4 {
-			px[i] = color
-			px[i + 1] = color
-			px[i + 2] = color
-			px[i + 3] = color
-			i += 4
+		let n = self.pixels.Len()
+		if n <= 0 {
+			return
 		}
-		for i < n {
-			px[i] = color
-			i += 1
+		var tile: Array[U32, 1024] = Array.Zero()
+		let tileLen = if n < 1024 { n } else { 1024 }
+		if color != 0u32 {
+			var k: I64 = 0
+			for k + 4 <= tileLen {
+				tile[k] = color
+				tile[k + 1] = color
+				tile[k + 2] = color
+				tile[k + 3] = color
+				k += 4
+			}
+			for k < tileLen {
+				tile[k] = color
+				k += 1
+			}
+		}
+		self.pixels.Clear()
+		let chunk = tile[0..tileLen]
+		var rem = n
+		for rem >= tileLen {
+			self.pixels.AppendSlice(chunk)
+			rem -= tileLen
+		}
+		if rem > 0 {
+			self.pixels.AppendSlice(tile[0..rem])
 		}
 	}
 
@@ -586,9 +611,16 @@ def SoftwareSurface: UiSurface {
 		let y0 = ClampCoord(clipped.y, self.height)
 		let x1 = SafeEnd(clipped.x, clipped.w, self.width)
 		let y1 = SafeEnd(clipped.y, clipped.h, self.height)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
 		let stride = self.width
-		let px = self.pixels.AsSlice()
 		if sa == 255u32 {
+			if x0 == 0 && x1 == stride && y0 == 0 && y1 == self.height {
+				self.Clear(color)
+				return
+			}
+			let px = self.pixels.AsSlice()
 			var y = y0
 			for y < y1 {
 				let rowOff = y * stride
@@ -608,13 +640,40 @@ def SoftwareSurface: UiSurface {
 				y += 1
 			}
 		} else {
+			let px = self.pixels.AsSlice()
+			let saI = sa as I64
+			let inv = 255 - saI
+			let srSa = ((color >> 24u32) & 0xFFu32) as I64 * saI + 128
+			let sgSa = ((color >> 16u32) & 0xFFu32) as I64 * saI + 128
+			let sbSa = ((color >> 8u32) & 0xFFu32) as I64 * saI + 128
+			var lastDst = px[y0 * stride + x0]
+			var lastOut = BlendOver(lastDst, color)
 			var y = y0
 			for y < y1 {
 				let rowOff = y * stride
 				var x = x0
 				for x < x1 {
 					let idx = rowOff + x
-					px[idx] = BlendOver(px[idx], color)
+					let d = px[idx]
+					if d == lastDst {
+						px[idx] = lastOut
+					} else {
+						let dr = ((d >> 24u32) & 0xFFu32) as I64
+						let dg = ((d >> 16u32) & 0xFFu32) as I64
+						let db = ((d >> 8u32) & 0xFFu32) as I64
+						let da = (d & 0xFFu32) as I64
+						let rt = srSa + dr * inv
+						let gt = sgSa + dg * inv
+						let bt = sbSa + db * inv
+						let at = da * inv + 128
+						let r = (rt + (rt >> 8)) >> 8
+						let g = (gt + (gt >> 8)) >> 8
+						let b = (bt + (bt >> 8)) >> 8
+						let a = saI + ((at + (at >> 8)) >> 8)
+						lastDst = d
+						lastOut = Rgba(r as U8, g as U8, b as U8, (if a > 255 { 255 } else { a }) as U8)
+						px[idx] = lastOut
+					}
 					x += 1
 				}
 				y += 1
@@ -714,25 +773,62 @@ def SoftwareSurface: UiSurface {
 			if penX > clipX0 - gw && penX < clipX1 && penY > clipY0 - gh && penY < clipY1 {
 				let inside = sc == 1 && opaque && penX >= clipX0 && penY >= clipY0 && clipX1 - penX >= gw &&
 					clipY1 - penY >= gh
-				var col: I64 = 0
-				for col < 5 {
-					let bits = FONT_5X7[base + col] as I64
-					if bits != 0 {
-						var row: I64 = 0
-						for row < 7 {
-							if ((bits >> row) & 1) != 0 {
-								if inside {
-									px[(penY + row) * stride + (penX + col)] = color
-								} else if sc == 1 {
-									self.PutPixelClipped(penX + col, penY + row, color)
-								} else {
-									self.FillRect(NewRect(penX + col * sc, penY + row * sc, sc, sc), color)
-								}
+				if inside {
+					var col: I64 = 0
+					for col < 5 {
+						let bits = FONT_5X7[base + col] as I64
+						if bits != 0 {
+							let cx = penX + col
+							var rowIdx = penY * stride + cx
+							if (bits & 1) != 0 {
+								px[rowIdx] = color
 							}
-							row += 1
+							rowIdx += stride
+							if (bits & 2) != 0 {
+								px[rowIdx] = color
+							}
+							rowIdx += stride
+							if (bits & 4) != 0 {
+								px[rowIdx] = color
+							}
+							rowIdx += stride
+							if (bits & 8) != 0 {
+								px[rowIdx] = color
+							}
+							rowIdx += stride
+							if (bits & 16) != 0 {
+								px[rowIdx] = color
+							}
+							rowIdx += stride
+							if (bits & 32) != 0 {
+								px[rowIdx] = color
+							}
+							rowIdx += stride
+							if (bits & 64) != 0 {
+								px[rowIdx] = color
+							}
 						}
+						col += 1
 					}
-					col += 1
+				} else {
+					var col: I64 = 0
+					for col < 5 {
+						let bits = FONT_5X7[base + col] as I64
+						if bits != 0 {
+							var row: I64 = 0
+							for row < 7 {
+								if ((bits >> row) & 1) != 0 {
+									if sc == 1 {
+										self.PutPixelClipped(penX + col, penY + row, color)
+									} else {
+										self.FillRect(NewRect(penX + col * sc, penY + row * sc, sc, sc), color)
+									}
+								}
+								row += 1
+							}
+						}
+						col += 1
+					}
 				}
 			}
 			penX += stepX
@@ -755,20 +851,94 @@ def SoftwareSurface: UiSurface {
 		let y0 = ClampCoord(clipped.y, self.height)
 		let x1 = SafeEnd(clipped.x, clipped.w, self.width)
 		let y1 = SafeEnd(clipped.y, clipped.h, self.height)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
 		let stride = self.width
+		let dstPx = self.pixels.AsSlice()
+
+		// 1:1 unscaled fast path (zero per-pixel division).
+		if dst.w == srcW && dst.h == srcH {
+			let offX = x0 - dst.x
+			let spanW = x1 - x0
+			// Full-frame 1:1 blit: SIMD U32x4 all-opaque scan + single zero-alloc AppendSlice memcpy.
+			if spanW == stride && srcW == stride && x0 == 0 && y0 == 0 && y1 == self.height &&
+					offX == 0 && dst.y == 0 {
+				let total = self.width * self.height
+				var acc = simd.U32x4.Splat(0xFFu32)
+				var i: I64 = 0
+				for i + 16 <= total {
+					let v0 = simd.U32x4.LoadSlice(srcPixels, i)
+					let v1 = simd.U32x4.LoadSlice(srcPixels, i + 4)
+					let v2 = simd.U32x4.LoadSlice(srcPixels, i + 8)
+					let v3 = simd.U32x4.LoadSlice(srcPixels, i + 12)
+					acc = acc.BitAnd(v0.BitAnd(v1)).BitAnd(v2.BitAnd(v3))
+					i += 16
+				}
+				var allOpaque = (acc.x0 & acc.x1 & acc.x2 & acc.x3 & 0xFFu32) == 255u32
+				if allOpaque {
+					for i < total {
+						if (srcPixels[i] & 0xFFu32) != 255u32 {
+							allOpaque = false
+							break
+						}
+						i += 1
+					}
+				}
+				if allOpaque {
+					self.pixels.Clear()
+					self.pixels.AppendSlice(srcPixels[0..total])
+					return
+				}
+			}
+			var y = y0
+			for y < y1 {
+				let srcRow = (y - dst.y) * srcW + offX
+				let dstRow = y * stride + x0
+				var k: I64 = 0
+				for k < spanW {
+					let sp = srcPixels[srcRow + k]
+					let a = sp & 0xFFu32
+					if a == 255u32 {
+						dstPx[dstRow + k] = sp
+					} else if a != 0u32 {
+						dstPx[dstRow + k] = BlendOver(dstPx[dstRow + k], sp)
+					}
+					k += 1
+				}
+				y += 1
+			}
+			return
+		}
+
+		// Scaled nearest-neighbor blit using exact integer quotient+remainder stepping (zero inner-loop division).
+		let dstW = dst.w
+		let dxQ = srcW / dstW
+		let dxR = srcW % dstW
+		let startNum = (x0 - dst.x) * srcW
+		let startSx = startNum / dstW
+		let startRem = startNum % dstW
 		var y = y0
 		for y < y1 {
 			let sy = (y - dst.y) * srcH / dst.h
 			let srcRow = sy * srcW
 			let dstRow = y * stride
+			var sx = startSx
+			var rem = startRem
 			var x = x0
 			for x < x1 {
-				let sx = (x - dst.x) * srcW / dst.w
-				let px = srcPixels[srcRow + sx]
-				if (px & 0xFFu32) == 255u32 {
-					self.pixels[dstRow + x] = px
-				} else if (px & 0xFFu32) != 0u32 {
-					self.pixels[dstRow + x] = BlendOver(self.pixels[dstRow + x], px)
+				let sp = srcPixels[srcRow + sx]
+				let a = sp & 0xFFu32
+				if a == 255u32 {
+					dstPx[dstRow + x] = sp
+				} else if a != 0u32 {
+					dstPx[dstRow + x] = BlendOver(dstPx[dstRow + x], sp)
+				}
+				sx += dxQ
+				rem += dxR
+				if rem >= dstW {
+					sx += 1
+					rem -= dstW
 				}
 				x += 1
 			}

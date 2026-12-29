@@ -39,6 +39,7 @@ pub fun WithAlpha(c: U32, alpha: U8) -> U32 {
 }
 
 /// Exact integer source-over alpha blending (`src` over `dst`).
+/// Uses exact bit-identical `div255`: `(x + 127) / 255 == ((x + 128) + ((x + 128) >> 8)) >> 8` for all `0 <= x <= 65025`.
 @Inline
 pub fun BlendOver(dst: U32, src: U32) -> U32 {
 	let sa = (src & 0xFFu32) as I64
@@ -56,10 +57,14 @@ pub fun BlendOver(dst: U32, src: U32) -> U32 {
 	let dg = ((dst >> 16u32) & 0xFFu32) as I64
 	let db = ((dst >> 8u32) & 0xFFu32) as I64
 	let da = (dst & 0xFFu32) as I64
-	let r = (sr * sa + dr * inv + 127) / 255
-	let g = (sg * sa + dg * inv + 127) / 255
-	let b = (sb * sa + db * inv + 127) / 255
-	let a = sa + (da * inv + 127) / 255
+	let rt = sr * sa + dr * inv + 128
+	let gt = sg * sa + dg * inv + 128
+	let bt = sb * sa + db * inv + 128
+	let at = da * inv + 128
+	let r = (rt + (rt >> 8)) >> 8
+	let g = (gt + (gt >> 8)) >> 8
+	let b = (bt + (bt >> 8)) >> 8
+	let a = sa + ((at + (at >> 8)) >> 8)
 	Rgba(r as U8, g as U8, b as U8, (if a > 255 { 255 } else { a }) as U8)
 }
 

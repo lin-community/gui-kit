@@ -12,7 +12,7 @@
 
 ```toml
 [dependencies]
-"lin-community/gui-kit" = "0.1.0"
+"lin-community/gui-kit" = "0.1.2"
 ```
 
 ## 核心能力
@@ -36,14 +36,14 @@
 
 ## 基准测试
 
-实测环境：`aarch64-macos`、`lin 0.22.0-dev`、`lin bench --samples 5 --compare p3_base .`（全部 4 项 **`0 B / 0 allocs/op`**）：
+实测环境：`aarch64-macos`、`Lin 0.22.0-rc.1`、`lin bench . --opt speed --samples 5 --time 200ms`（100% 纯安全 Lin、**`0 unsafe`**，全部 4 项 **`0 B / 0 allocs/op`**）：
 
-| 基准项 | 优化前 (`p3_base`) | 优化后 | 变化 | 吞吐率 | B/op | allocs/op |
+| 基准项 | 基线 (`0.1.1`) | 优化后 (`0.1.2`) | 加速比 | 吞吐率 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchLayout1000Nodes` | `16.3 us` | `17.8 us` | `+9.5%`（噪声） | - | `0 B` | `0` |
-| `BenchVirtualList100kRender` | `453.3 us` | `369.5 us` | **`-18.5%`** | - | `0 B` | `0` |
-| `BenchSoftwareRaster720pDashboard` | `980.0 us` | `910.8 us` | **`-7.1%`** | **`3.77 GB/s`** | `0 B` | `0` |
-| `BenchBlitRgba720pFrame` | `1.2 ms` | `1.2 ms` | `0.0%` | **`2.83 GB/s`** | `0 B` | `0` |
+| `BenchVirtualList100kRender` | `417.1 us` | **`131.8 us`** | **`3.16×`** | - | `0 B` | `0` |
+| `BenchSoftwareRaster720pDashboard` | `983.9 us` | **`505.3 us`** | **`1.95×`** | **`6.80 GB/s`** | `0 B` | `0` |
+| `BenchBlitRgba720pFrame` | `1.0 ms` | **`592.9 us`** | **`1.69×`** | **`5.79 GB/s`** | `0 B` | `0` |
+| `BenchLayout1000Nodes` | `16.4 us` | **`11.4 us`** | **`1.44×`** | - | `0 B` | `0` |
 
 ## 许可证
 

@@ -73,17 +73,6 @@ pub fun FlexGrow(id: String, basis: I64, grow: I64, minSize: I64, maxSize: I64) 
 	}
 }
 
-fun ClampItemSize(item: FlexItem, raw: I64) -> I64 {
-	var s = if raw < 0 { 0 } else { raw }
-	if s < item.minSize {
-		s = item.minSize
-	}
-	if item.maxSize > 0 && s > item.maxSize {
-		s = item.maxSize
-	}
-	s
-}
-
 /// Computes horizontal flex layout rects into `out` (clears and reuses capacity).
 pub fun LayoutHStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem], out: List[Rect]) {
 	out.Clear()
@@ -91,6 +80,7 @@ pub fun LayoutHStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem],
 	if n == 0 {
 		return
 	}
+	out.Reserve(n)
 	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
 	let effGap = if gap < 0 { 0 } else { gap }
 	let totalGap = if n > 1 { effGap * (n - 1) } else { 0 }
@@ -106,19 +96,59 @@ pub fun LayoutHStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem],
 
 	let avail = inner.w - totalGap
 	let extra = if avail > baseSum { avail - baseSum } else { 0 }
+	let innerY = inner.y
+	let innerH = inner.h
 	var curX = inner.x
 	i = 0
-	for i < n {
-		let item = items[i]
-		let add = if growSum > 0 && item.grow > 0 {
-			extra * item.grow / growSum
-		} else {
-			0
+	if growSum > 0 && extra > 0 {
+		for i < n {
+			let basis = items[i].basis
+			let grow = items[i].grow
+			let minS = items[i].minSize
+			let maxS = items[i].maxSize
+			let add = if grow > 0 { extra * grow / growSum } else { 0 }
+			var w = basis + add
+			if w < 0 {
+				w = 0
+			}
+			if w < minS {
+				w = minS
+			}
+			if maxS > 0 && w > maxS {
+				w = maxS
+			}
+			out.Push(Rect{
+				x: curX
+				y: innerY
+				w: w
+				h: innerH
+			})
+			curX += w + effGap
+			i += 1
 		}
-		let w = ClampItemSize(item, item.basis + add)
-		out.Push(NewRect(curX, inner.y, w, inner.h))
-		curX += w + effGap
-		i += 1
+	} else {
+		for i < n {
+			var w = items[i].basis
+			let minS = items[i].minSize
+			let maxS = items[i].maxSize
+			if w < 0 {
+				w = 0
+			}
+			if w < minS {
+				w = minS
+			}
+			if maxS > 0 && w > maxS {
+				w = maxS
+			}
+			out.Push(Rect{
+				x: curX
+				y: innerY
+				w: w
+				h: innerH
+			})
+			curX += w + effGap
+			i += 1
+		}
 	}
 }
 
@@ -129,6 +159,7 @@ pub fun LayoutVStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem],
 	if n == 0 {
 		return
 	}
+	out.Reserve(n)
 	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
 	let effGap = if gap < 0 { 0 } else { gap }
 	let totalGap = if n > 1 { effGap * (n - 1) } else { 0 }
@@ -144,19 +175,59 @@ pub fun LayoutVStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem],
 
 	let avail = inner.h - totalGap
 	let extra = if avail > baseSum { avail - baseSum } else { 0 }
+	let innerX = inner.x
+	let innerW = inner.w
 	var curY = inner.y
 	i = 0
-	for i < n {
-		let item = items[i]
-		let add = if growSum > 0 && item.grow > 0 {
-			extra * item.grow / growSum
-		} else {
-			0
+	if growSum > 0 && extra > 0 {
+		for i < n {
+			let basis = items[i].basis
+			let grow = items[i].grow
+			let minS = items[i].minSize
+			let maxS = items[i].maxSize
+			let add = if grow > 0 { extra * grow / growSum } else { 0 }
+			var h = basis + add
+			if h < 0 {
+				h = 0
+			}
+			if h < minS {
+				h = minS
+			}
+			if maxS > 0 && h > maxS {
+				h = maxS
+			}
+			out.Push(Rect{
+				x: innerX
+				y: curY
+				w: innerW
+				h: h
+			})
+			curY += h + effGap
+			i += 1
 		}
-		let h = ClampItemSize(item, item.basis + add)
-		out.Push(NewRect(inner.x, curY, inner.w, h))
-		curY += h + effGap
-		i += 1
+	} else {
+		for i < n {
+			var h = items[i].basis
+			let minS = items[i].minSize
+			let maxS = items[i].maxSize
+			if h < 0 {
+				h = 0
+			}
+			if h < minS {
+				h = minS
+			}
+			if maxS > 0 && h > maxS {
+				h = maxS
+			}
+			out.Push(Rect{
+				x: innerX
+				y: curY
+				w: innerW
+				h: h
+			})
+			curY += h + effGap
+			i += 1
+		}
 	}
 }
 
@@ -166,6 +237,7 @@ pub fun LayoutGrid(bounds: Rect, cols: I64, rows: I64, gap: I64, pad: Edges, out
 	if cols <= 0 || rows <= 0 {
 		return
 	}
+	out.Reserve(cols * rows)
 	let inner = bounds.Inset(pad.top, pad.right, pad.bottom, pad.left)
 	let effGap = if gap < 0 { 0 } else { gap }
 	let cellW = (inner.w - effGap * (cols - 1)) / cols
@@ -178,7 +250,12 @@ pub fun LayoutGrid(bounds: Rect, cols: I64, rows: I64, gap: I64, pad: Edges, out
 		var c: I64 = 0
 		for c < cols {
 			let x = inner.x + c * (cw + effGap)
-			out.Push(NewRect(x, y, cw, ch))
+			out.Push(Rect{
+				x: x
+				y: y
+				w: cw
+				h: ch
+			})
 			c += 1
 		}
 		r += 1

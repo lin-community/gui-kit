@@ -12,7 +12,7 @@ Pure-Lin zero-dependency native desktop composite UI widget library with the cro
 
 ```toml
 [dependencies]
-"lin-community/gui-kit" = "0.1.0"
+"lin-community/gui-kit" = "0.1.2"
 ```
 
 ## Features
@@ -38,14 +38,14 @@ Pure-Lin zero-dependency native desktop composite UI widget library with the cro
 
 ## Benchmarks
 
-Measured with `lin bench --samples 5 --compare p3_base .` on `aarch64-macos` (`lin 0.22.0-dev`, 100% pure safe Lin, **all 4 benchmarks `0 B / 0 allocs/op`**):
+Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.1`, 100% pure safe Lin, **`0 unsafe`**, **all 4 benchmarks `0 B / 0 allocs/op`**):
 
-| Benchmark | Baseline (`p3_base`) | Optimized | Delta | Throughput | B/op | allocs/op |
+| Benchmark | Baseline (`0.1.1`) | Optimized (`0.1.2`) | Speedup | Throughput | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchLayout1000Nodes` | `16.3 us` | `17.8 us` | `+9.5%` (noise) | - | `0 B` | `0` |
-| `BenchVirtualList100kRender` | `453.3 us` | `369.5 us` | **`-18.5%`** | - | `0 B` | `0` |
-| `BenchSoftwareRaster720pDashboard` | `980.0 us` | `910.8 us` | **`-7.1%`** | **`3.77 GB/s`** | `0 B` | `0` |
-| `BenchBlitRgba720pFrame` | `1.2 ms` | `1.2 ms` | `0.0%` | **`2.83 GB/s`** | `0 B` | `0` |
+| `BenchVirtualList100kRender` | `417.1 us` | **`131.8 us`** | **`3.16×`** | - | `0 B` | `0` |
+| `BenchSoftwareRaster720pDashboard` | `983.9 us` | **`505.3 us`** | **`1.95×`** | **`6.80 GB/s`** | `0 B` | `0` |
+| `BenchBlitRgba720pFrame` | `1.0 ms` | **`592.9 us`** | **`1.69×`** | **`5.79 GB/s`** | `0 B` | `0` |
+| `BenchLayout1000Nodes` | `16.4 us` | **`11.4 us`** | **`1.44×`** | - | `0 B` | `0` |
 
 ## License
 

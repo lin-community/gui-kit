@@ -316,3 +316,91 @@ fun TestThemeModesAndCompositeWidgetsRenderCleanly(t: ^testing.Test) {
 	t.Equal(surf.ClipDepth(), 0)
 	t.Assert(surf.FramebufferHash64() != 0u64)
 }
+
+@Test
+fun TestBlendOverDiv255AndBlitRgbaFastPaths(t: ^testing.Test) {
+	// 1. Exact bit-for-bit parity of fast div255 BlendOver against reference integer division.
+	var a: I64 = 0
+	for a <= 255 {
+		let dst = Rgba(200u8, 123u8, 45u8, 180u8)
+		let src = Rgba(34u8, 211u8, 238u8, a as U8)
+		let got = BlendOver(dst, src)
+		let inv = 255 - a
+		let er = (34 * a + 200 * inv + 127) / 255
+		let eg = (211 * a + 123 * inv + 127) / 255
+		let eb = (238 * a + 45 * inv + 127) / 255
+		let ea = a + (180 * inv + 127) / 255
+		let exp = if a == 0 {
+			dst
+		} else if a == 255 {
+			src
+		} else {
+			Rgba(er as U8, eg as U8, eb as U8, (if ea > 255 { 255 } else { ea }) as U8)
+		}
+		t.Equal(got, exp)
+		a += 1
+	}
+
+	// 2. Full-frame 1:1 opaque BlitRgba (SIMD all-opaque + bulk copy) + trailing non-opaque pixel fallback.
+	let w: I64 = 17
+	let h: I64 = 5
+	let total = w * h
+	let bg = Rgb(10u8, 20u8, 30u8)
+	let frame = List[U32].WithCapacity(total)
+	var i: I64 = 0
+	for i < total {
+		frame.Push(Rgb((i * 7 & 255) as U8, (i * 13 & 255) as U8, 200u8))
+		i += 1
+	}
+	var surf = SoftwareSurface.New(w, h)
+	surf.Clear(bg)
+	surf.BlitRgba(NewRect(0, 0, w, h), w, h, frame.AsSlice())
+	t.Equal(surf.PixelAt(0, 0), frame[0])
+	t.Equal(surf.PixelAt(w - 1, h - 1), frame[total - 1])
+
+	// Flip last pixel (in scalar tail after 16-px SIMD loop) to semi-transparent; must blend over bg!
+	let semi = Rgba(250u8, 100u8, 50u8, 128u8)
+	frame[total - 1] = semi
+	surf.Clear(bg)
+	surf.BlitRgba(NewRect(0, 0, w, h), w, h, frame.AsSlice())
+	t.Equal(surf.PixelAt(w - 1, h - 1), BlendOver(bg, semi))
+
+	// Flip a pixel inside the 16-px SIMD chunk to alpha=0; destination pixel must remain untouched!
+	frame[7] = Rgba(255u8, 0u8, 0u8, 0u8)
+	surf.Clear(bg)
+	surf.BlitRgba(NewRect(0, 0, w, h), w, h, frame.AsSlice())
+	t.Equal(surf.PixelAt(7, 0), bg)
+
+	// 3. Scaled nearest-neighbor BlitRgba quotient+remainder parity against exact division.
+	let sw: I64 = 7
+	let sh: I64 = 5
+	let src = List[U32].WithCapacity(sw * sh)
+	var si: I64 = 0
+	for si < sw * sh {
+		src.Push(Rgb((si * 5) as U8, (si * 9) as U8, 240u8))
+		si += 1
+	}
+	var scaled = SoftwareSurface.New(20, 14)
+	scaled.Clear(0u32)
+	let dstRect = NewRect(-3, 1, 19, 11)
+	scaled.BlitRgba(dstRect, sw, sh, src.AsSlice())
+	var y: I64 = 1
+	for y < 12 {
+		let sy = (y - dstRect.y) * sh / dstRect.h
+		var x: I64 = 0
+		for x < 16 {
+			let sx = (x - dstRect.x) * sw / dstRect.w
+			t.Equal(scaled.PixelAt(x, y), src[sy * sw + sx])
+			x += 1
+		}
+		y += 1
+	}
+
+	// 4. Semi-transparent FillRect parity against BlendOver.
+	var blendSurf = SoftwareSurface.New(8, 6)
+	blendSurf.Clear(bg)
+	blendSurf.FillRect(NewRect(2, 1, 4, 3), semi)
+	t.Equal(blendSurf.PixelAt(2, 1), BlendOver(bg, semi))
+	t.Equal(blendSurf.PixelAt(5, 3), BlendOver(bg, semi))
+	t.Equal(blendSurf.PixelAt(1, 1), bg)
+}
