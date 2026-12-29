@@ -16,6 +16,10 @@
   - **基础控件（`src/widgets_basic.lin`）**：`Button`、`ToggleSwitch`/`Checkbox`/`RadioGroup`、`TextInput`（`MAX_INPUT_LEN = 4096` 硬上限/光标/选区/密码遮罩）、`TextArea`、`Select`、`Slider`/`ProgressBar`、`Badge`/`Label`。
   - **布局与浮层（`src/widgets_layout.lin`）**：`Tabs`、`SplitPane`、`DockPanel`、`MenuBar`/`ContextMenu`、`ToolBar`/`StatusBar`、`Modal`/`Dialog`、有界 `ToastQueue`（`MAX_TOASTS = 16` + TTL 淘汰）。
   - **重型数据与媒体（`src/widgets_data.lin`）**：`VirtualList`（`O(visible)` 窗口化渲染 10 万+ 项）、`DataTable`、`TreeView`（硬深度上限 `HARD_TREE_MAX_DEPTH = 64`）、`CanvasViewport`（`BlitRgba`）、`TimelineScrubber`（多轨播放头与缩放夹紧）。
+- **字体抽象与平台 DIP 层（`src/font_provider.lin`、`src/platform.lin`）**：
+  - `trait FontProvider` 与 `trait GlyphRasterizer`（内置 `BitmapFont5x7` 回退，严格 `DecodeUtf8At` 支持 ASCII/CJK/emoji 并拦截非法序列，8 位覆盖率抗锯齿 `DrawTextWithFont`、`MeasureTextWithFont`、`WrapTextWithFont` 及字形防 OOM 上限 `MAX_GLYPH_DIM = 512` / `MAX_GLYPH_PIXELS = 262144`）。
+  - `ImeCompositionState`（UTF-8 边界对齐 preedit 文本/光标/选区、`Commit`/`Cancel`/`ApplyToInput`）。
+  - `trait ClipboardBackend`（`MemoryClipboard`）、`trait WindowBackend`（`MockWindowBackend` 事件泵、缩放/DPI 夹紧、焦点与光标形状）与 `trait SurfacePresenter`（`MockSurfacePresenter` 脏矩形局部提交校验与 FNV-1a 哈希追踪）。
 
 ## 基准测试
 

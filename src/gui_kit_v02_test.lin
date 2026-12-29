@@ -1,0 +1,207 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+/// Mock CJK/anti-aliased font provider verifying `FontProvider` injection without heavy deps.
+struct MockCjkFont {
+	oversize: Bool
+}
+
+def MockCjkFont: FontProvider {
+	pub fun Name(self) -> String {
+		"mock-cjk-aa"
+	}
+
+	pub fun LineHeight(self, sizePx: I64) -> I64 {
+		let s = if sizePx < 1 { 1 } else { sizePx }
+		s + 4
+	}
+
+	pub fun Ascent(self, sizePx: I64) -> I64 {
+		if sizePx < 1 { 1 } else { sizePx }
+	}
+
+	pub fun MeasureAdvance(self, codepoint: U32, sizePx: I64) -> I64 {
+		let s = if sizePx < 1 { 1 } else { sizePx }
+		if codepoint >= 0x4E00u32 {
+			s
+		} else {
+			let half = s / 2
+			if half < 1 { 1 } else { half }
+		}
+	}
+
+	pub fun RasterizeGlyph(self, codepoint: U32, sizePx: I64) -> ?GlyphBitmap {
+		if self.oversize {
+			// Adversarial OOM-sized glyph MUST be ignored safely by DrawTextWithFont.
+			return .Some(GlyphBitmap{
+				width: MAX_GLYPH_DIM + 1
+				height: 8
+				bearingX: 0
+				bearingY: 8
+				advanceX: 8
+				coverage: []
+			})
+		}
+		let w = if codepoint >= 0x4E00u32 { 8 } else { 4 }
+		let h = 8
+		let cov = List[U8].WithCapacity(w * h)
+		var i: I64 = 0
+		for i < w * h {
+			cov.Push(if i % 2 == 0 { 180u8 } else { 64u8 })
+			i += 1
+		}
+		_ = sizePx
+		.Some(GlyphBitmap{
+			width: w
+			height: h
+			bearingX: 0
+			bearingY: h
+			advanceX: w + 1
+			coverage: cov
+		})
+	}
+}
+
+@Test
+fun TestUtf8FontProviderMeasureWrapAndOomGuard(t: ^testing.Test) {
+	// 1. UTF-8 decoding handles ASCII, CJK (3-byte), emoji (4-byte), and invalid bytes safely
+	let mixed = "A中😀"
+	let mb = mixed.Bytes()
+	let d0 = DecodeUtf8At(mb, 0)
+	t.Equal(d0.0, 0x41u32)
+	t.Equal(d0.1, 1)
+	let d1 = DecodeUtf8At(mb, 1)
+	t.Equal(d1.0, 0x4E2Du32)
+	t.Equal(d1.1, 3)
+	let d2 = DecodeUtf8At(mb, 4)
+	t.Equal(d2.0, 0x1F600u32)
+	t.Equal(d2.1, 4)
+
+	let badUtf8: List[U8] = [0xFFu8, 0xC0u8, 0xAFu8, 0x42u8]
+	let bd0 = DecodeUtf8At(badUtf8.AsSlice(), 0)
+	t.Equal(bd0.0, 0xFFFDu32)
+	t.Equal(bd0.1, 1)
+
+	// 2. Built-in BitmapFont5x7 renders ASCII and non-ASCII fallback boxes cleanly
+	let builtin = BitmapFont5x7.New()
+	var surf1 = SoftwareSurface.New(120, 40)
+	surf1.Clear(Rgb(0u8, 0u8, 0u8))
+	let m1 = MeasureTextWithFont(builtin, "Hi中😀", 14)
+	t.Assert(m1.width > 0)
+	t.Equal(m1.lineCount, 1)
+	let drawn1 = DrawTextWithFont(var surf1, builtin, 4, 4, "Hi中😀", 14, Rgb(255u8, 255u8, 255u8))
+	t.Equal(drawn1, 4)
+	t.Assert(surf1.NonZeroPixelCount() > 0)
+
+	// 3. Injected external CJK AA FontProvider + WrapTextWithFont
+	let cjkFont = MockCjkFont{ oversize: false }
+	let wrapped = WrapTextWithFont(cjkFont, "你好世界\nAB", 12, 26)
+	t.Equal(wrapped.Len(), 3)
+	t.Equal(wrapped[0], "你好")
+	t.Equal(wrapped[1], "世界")
+	t.Equal(wrapped[2], "AB")
+
+	var surf2 = SoftwareSurface.New(80, 32)
+	surf2.Clear(Rgb(10u8, 20u8, 30u8))
+	let beforeHash = surf2.FramebufferHash64()
+	let drawn2 = DrawTextWithFont(var surf2, cjkFont, 2, 2, "你好A", 12, Rgb(255u8, 200u8, 100u8))
+	t.Equal(drawn2, 3)
+	t.Assert(surf2.FramebufferHash64() != beforeHash)
+
+	// 4. Adversarial OOM-sized glyph bitmap is safely rejected without panic or draw
+	let badFont = MockCjkFont{ oversize: true }
+	var surf3 = SoftwareSurface.New(32, 32)
+	surf3.Clear(0u32)
+	let drawn3 = DrawTextWithFont(var surf3, badFont, 0, 0, "X", 12, Rgb(255u8, 255u8, 255u8))
+	t.Equal(drawn3, 0)
+	t.Equal(surf3.NonZeroPixelCount(), 0)
+}
+
+@Test
+fun TestImeCompositionClipboardWindowAndDirtyPresenter(t: ^testing.Test) {
+	// 1. IME composition with CJK/emoji UTF-8 alignment, clamping, commit & cancel
+	var ime = ImeCompositionState.New(10)
+	ime.Start()
+	ime.SetPreedit("你好😀", 2, 7, 1) // misaligned cursor & inverted selection
+	t.Assert(ime.active)
+	t.Equal(ime.preedit, "你好😀") // 3 + 3 + 4 = 10 bytes exact
+	t.Equal(ime.cursor, 0) // floored from byte 2 to start of '你'
+	t.Equal(ime.selStart, 0)
+	t.Equal(ime.selEnd, 6) // floored from byte 7 to start of '😀'
+
+	ime.MoveCursorRight()
+	t.Equal(ime.cursor, 3)
+	ime.MoveCursorRight()
+	t.Equal(ime.cursor, 6)
+	ime.MoveCursorRight()
+	t.Equal(ime.cursor, 10)
+	ime.MoveCursorLeft()
+	t.Equal(ime.cursor, 6)
+
+	// Over-limit preedit truncates strictly on UTF-8 boundary (never splits multibyte char)
+	ime.SetPreedit("你好世界", 999, 0, 999)
+	t.Equal(ime.preedit, "你好世") // 9 bytes <= 10 bytes
+	t.Equal(ime.cursor, 9)
+
+	t.Equal(ime.ComposeDisplay("<", ">"), "<[你好世]>")
+	var inp = TextInputState.New("前缀", 64, false)
+	ime.ApplyToInput(var inp, true)
+	t.Assert(!ime.active)
+	t.Equal(inp.value, "前缀你好世")
+
+	ime.Start()
+	ime.SetPreedit("取消", 6, 0, 6)
+	ime.ApplyToInput(var inp, false)
+	t.Assert(!ime.active)
+	t.Equal(inp.value, "前缀你好世")
+
+	// 2. ClipboardBackend (MemoryClipboard) enforces maxBytes
+	var clip = MemoryClipboard.New(16)
+	t.Assert(clip.SetText("hello-lin"))
+	t.Equal(clip.GetText(), "hello-lin")
+	t.Assert(!clip.SetText("0123456789abcdefX")) // 17 bytes > 16
+	t.Equal(clip.GetText(), "hello-lin")
+	clip.Clear()
+	t.Equal(clip.GetText(), "")
+
+	// 3. WindowBackend (MockWindowBackend) event pump, resize & DPI clamping, focus, cursor
+	var win = MockWindowBackend.New(800, 600, 1.0)
+	win.SetTitle("gui-kit-demo")
+	win.SetCursor(.Text)
+	t.Assert(win.Cursor() == .Text)
+	t.Assert(win.PushEvent(.Resized(999999, -5)))
+	t.Assert(win.PushEvent(.ScaleChanged(99.0)))
+	t.Assert(win.PushEvent(.FocusChanged(false)))
+	t.Assert(win.PushEvent(.CloseRequested))
+	var polled: I64 = 0
+	for {
+		match win.PollEvent() {
+			.Some(_) => polled += 1
+			.None => break
+		}
+	}
+	t.Equal(polled, 4)
+	t.Equal(win.Width(), MAX_SURFACE_DIM)
+	t.Equal(win.Height(), 0)
+	t.Equal(win.DpiScale(), 8.0)
+	t.Assert(!win.Focused())
+	t.Assert(win.ShouldClose())
+
+	// 4. SurfacePresenter (MockSurfacePresenter) dirty-rect partial commit & OOB rejection
+	var surf = SoftwareSurface.New(100, 80)
+	surf.FillRect(NewRect(10, 10, 20, 20), Rgb(34u8, 211u8, 238u8))
+	var presenter = MockSurfacePresenter.New()
+	t.Assert(presenter.PresentFull(surf))
+	t.Equal(presenter.fullPresentCount, 1)
+	t.Equal(presenter.lastPresentedPixels, 8000)
+
+	t.Assert(!presenter.PresentDirty(surf, NewRect(200, 200, 10, 10))) // outside bounds
+	t.Assert(!presenter.PresentDirty(surf, NewRect(0, 0, 0, 10))) // empty rect
+	t.Assert(presenter.PresentDirty(surf, NewRect(90, 70, 50, 50))) // clamped to 10x10
+	t.Equal(presenter.dirtyPresentCount, 1)
+	t.Equal(presenter.lastDirtyRect.w, 10)
+	t.Equal(presenter.lastDirtyRect.h, 10)
+	t.Equal(presenter.lastPresentedPixels, 100)
+	t.Equal(presenter.lastHash64, surf.FramebufferHash64())
+}

@@ -1,0 +1,433 @@
+//! IME composition state (UTF-8 preedit/cursor/selection), `ClipboardBackend`,
+//! `WindowBackend`, and `SurfacePresenter` DIP traits with deterministic headless mocks.
+
+/// Hard byte cap for `MemoryClipboard` payloads (1 MiB).
+pub const MAX_CLIPBOARD_BYTES: I64 = 1048576
+
+/// Hard byte cap for `ImeCompositionState` preedit text.
+pub const MAX_IME_PREEDIT_BYTES: I64 = 1024
+
+/// Maximum queued events held by `MockWindowBackend`.
+pub const MAX_WINDOW_EVENTS: I64 = 4096
+
+// --- IME Preedit Composition State ---
+
+/// Tracks active Input Method Editor (IME) preedit text, cursor, and selection range
+/// using strictly aligned UTF-8 byte offsets.
+pub struct ImeCompositionState {
+	pub preedit: String
+	pub cursor: I64
+	pub selStart: I64
+	pub selEnd: I64
+	pub active: Bool
+	pub maxLen: I64
+}
+
+def ImeCompositionState {
+	pub fun New(maxLen: I64) -> ImeCompositionState {
+		let cap = if maxLen <= 0 || maxLen > MAX_IME_PREEDIT_BYTES {
+			MAX_IME_PREEDIT_BYTES
+		} else {
+			maxLen
+		}
+		ImeCompositionState{
+			preedit: ""
+			cursor: 0
+			selStart: 0
+			selEnd: 0
+			active: false
+			maxLen: cap
+		}
+	}
+
+	/// Begins an IME composition session.
+	pub fun Start(var self) {
+		self.active = true
+	}
+
+	/// Updates preedit text, cursor, and selection range safely on UTF-8 codepoint boundaries.
+	pub fun SetPreedit(var self, text: String, cursor: I64, selStart: I64, selEnd: I64) {
+		let cap = if self.maxLen <= 0 || self.maxLen > MAX_IME_PREEDIT_BYTES {
+			MAX_IME_PREEDIT_BYTES
+		} else {
+			self.maxLen
+		}
+		let safeText = if text.Len() > cap {
+			text.Slice(0, Utf8FloorBoundary(text, cap))
+		} else {
+			text
+		}
+		let c = Utf8FloorBoundary(safeText, cursor)
+		let rawS = Utf8FloorBoundary(safeText, selStart)
+		let rawE = Utf8FloorBoundary(safeText, selEnd)
+		let s = if rawS <= rawE { rawS } else { rawE }
+		let e = if rawS <= rawE { rawE } else { rawS }
+		self.preedit = safeText
+		self.cursor = c
+		self.selStart = s
+		self.selEnd = e
+		self.active = safeText.Len() > 0 || self.active
+	}
+
+	/// Moves preedit cursor left by one UTF-8 scalar value.
+	pub fun MoveCursorLeft(var self) {
+		self.cursor = Utf8PrevBoundary(self.preedit, self.cursor)
+	}
+
+	/// Moves preedit cursor right by one UTF-8 scalar value.
+	pub fun MoveCursorRight(var self) {
+		self.cursor = Utf8NextBoundary(self.preedit, self.cursor)
+	}
+
+	/// Commits the current preedit string and resets composition state.
+	pub fun Commit(var self) -> String {
+		let out = self.preedit
+		self.preedit = ""
+		self.cursor = 0
+		self.selStart = 0
+		self.selEnd = 0
+		self.active = false
+		out
+	}
+
+	/// Cancels the active composition session, discarding preedit text.
+	pub fun Cancel(var self) {
+		self.preedit = ""
+		self.cursor = 0
+		self.selStart = 0
+		self.selEnd = 0
+		self.active = false
+	}
+
+	/// Commits (when `commit == true`) into `input` or discards preedit state.
+	pub fun ApplyToInput(var self, var input: TextInputState, commit: Bool) {
+		if commit {
+			let txt = self.Commit()
+			if txt.Len() > 0 {
+				input.Insert(txt)
+			}
+		} else {
+			self.Cancel()
+		}
+	}
+
+	/// Returns the preview text combining `before + preedit + after` while composing.
+	pub fun ComposeDisplay(self, before: String, after: String) -> String {
+		if !self.active || self.preedit.Len() == 0 {
+			return before + after
+		}
+		before + "[" + self.preedit + "]" + after
+	}
+}
+
+// --- ClipboardBackend DIP Trait ---
+
+/// Cross-platform clipboard dependency-inversion trait.
+pub trait ClipboardBackend {
+	fun GetText(self) -> String
+	fun SetText(var self, text: String) -> Bool
+	fun Clear(var self)
+}
+
+/// Deterministic headless clipboard backend enforcing `MAX_CLIPBOARD_BYTES`.
+pub struct MemoryClipboard {
+	text: String
+	pub maxBytes: I64
+	pub writeCount: I64
+}
+
+def MemoryClipboard {
+	pub fun New(maxBytes: I64) -> MemoryClipboard {
+		let cap = if maxBytes <= 0 || maxBytes > MAX_CLIPBOARD_BYTES {
+			MAX_CLIPBOARD_BYTES
+		} else {
+			maxBytes
+		}
+		MemoryClipboard{ text: ""; maxBytes: cap; writeCount: 0 }
+	}
+}
+
+def MemoryClipboard: ClipboardBackend {
+	pub fun GetText(self) -> String {
+		self.text
+	}
+
+	pub fun SetText(var self, text: String) -> Bool {
+		let cap = if self.maxBytes <= 0 || self.maxBytes > MAX_CLIPBOARD_BYTES {
+			MAX_CLIPBOARD_BYTES
+		} else {
+			self.maxBytes
+		}
+		if text.Len() > cap {
+			return false
+		}
+		self.text = text
+		self.writeCount += 1
+		true
+	}
+
+	pub fun Clear(var self) {
+		self.text = ""
+	}
+}
+
+// --- WindowBackend & SurfacePresenter DIP Traits ---
+
+/// Standard desktop cursor shapes requested from the host windowing layer.
+pub enum CursorShape {
+	Default
+	Pointer
+	Text
+	Crosshair
+	ResizeH
+	ResizeV
+	NotAllowed
+}
+
+def CursorShape: Eq {
+	pub fun Eq(self, other: CursorShape) -> Bool {
+		match self {
+			.Default => match other {
+				.Default => true
+				_ => false
+			}
+			.Pointer => match other {
+				.Pointer => true
+				_ => false
+			}
+			.Text => match other {
+				.Text => true
+				_ => false
+			}
+			.Crosshair => match other {
+				.Crosshair => true
+				_ => false
+			}
+			.ResizeH => match other {
+				.ResizeH => true
+				_ => false
+			}
+			.ResizeV => match other {
+				.ResizeV => true
+				_ => false
+			}
+			.NotAllowed => match other {
+				.NotAllowed => true
+				_ => false
+			}
+		}
+	}
+}
+
+/// Platform-independent window event emitted by a `WindowBackend`.
+pub enum WindowEvent {
+	Resized(I64, I64)
+	ScaleChanged(F64)
+	FocusChanged(Bool)
+	CloseRequested
+	Input(InputEvent)
+}
+
+/// Cross-platform host window dependency-inversion trait.
+pub trait WindowBackend {
+	fun Width(self) -> I64
+	fun Height(self) -> I64
+	fun DpiScale(self) -> F64
+	fun Focused(self) -> Bool
+	fun Cursor(self) -> CursorShape
+	fun SetTitle(var self, title: String)
+	fun SetCursor(var self, cursor: CursorShape)
+	fun PollEvent(var self) -> ?WindowEvent
+	fun ShouldClose(self) -> Bool
+	fun RequestClose(var self)
+}
+
+/// Cross-platform framebuffer presentation DIP trait supporting dirty-rect commits.
+pub trait SurfacePresenter {
+	fun PresentFull(var self, surf: SoftwareSurface) -> Bool
+	fun PresentDirty(var self, surf: SoftwareSurface, dirty: Rect) -> Bool
+}
+
+fun ClampWindowDim(v: I64) -> I64 {
+	if v < 0 {
+		0
+	} else if v > MAX_SURFACE_DIM {
+		MAX_SURFACE_DIM
+	} else {
+		v
+	}
+}
+
+fun ClampDpiScale(s: F64) -> F64 {
+	if !(s == s) {
+		return 1.0
+	}
+	if s < 0.25 {
+		0.25
+	} else if s > 8.0 {
+		8.0
+	} else {
+		s
+	}
+}
+
+/// Deterministic headless `WindowBackend` for CI, testing, and WASM environments.
+pub struct MockWindowBackend {
+	width: I64
+	height: I64
+	dpiScale: F64
+	focused: Bool
+	cursor: CursorShape
+	shouldClose: Bool
+	pub title: String
+	events: List[WindowEvent]
+	readIdx: I64
+}
+
+def MockWindowBackend {
+	pub fun New(width: I64, height: I64, dpiScale: F64) -> MockWindowBackend {
+		MockWindowBackend{
+			width: ClampWindowDim(width)
+			height: ClampWindowDim(height)
+			dpiScale: ClampDpiScale(dpiScale)
+			focused: true
+			cursor: .Default
+			shouldClose: false
+			title: ""
+			events: List[WindowEvent].WithCapacity(16)
+			readIdx: 0
+		}
+	}
+
+	/// Enqueues a synthetic event, returning `false` when the queue reaches `MAX_WINDOW_EVENTS`.
+	pub fun PushEvent(var self, ev: WindowEvent) -> Bool {
+		let live = self.events.Len() - self.readIdx
+		if live >= MAX_WINDOW_EVENTS {
+			return false
+		}
+		self.events.Push(ev)
+		true
+	}
+}
+
+def MockWindowBackend: WindowBackend {
+	pub fun Width(self) -> I64 {
+		self.width
+	}
+
+	pub fun Height(self) -> I64 {
+		self.height
+	}
+
+	pub fun DpiScale(self) -> F64 {
+		self.dpiScale
+	}
+
+	pub fun Focused(self) -> Bool {
+		self.focused
+	}
+
+	pub fun Cursor(self) -> CursorShape {
+		self.cursor
+	}
+
+	pub fun SetTitle(var self, title: String) {
+		self.title = title
+	}
+
+	pub fun SetCursor(var self, cursor: CursorShape) {
+		self.cursor = cursor
+	}
+
+	pub fun PollEvent(var self) -> ?WindowEvent {
+		if self.readIdx >= self.events.Len() {
+			self.events.Clear()
+			self.readIdx = 0
+			return .None
+		}
+		let ev = self.events[self.readIdx]
+		self.readIdx += 1
+		if self.readIdx >= self.events.Len() {
+			self.events.Clear()
+			self.readIdx = 0
+		}
+		match ev {
+			.Resized(w, h) => {
+				self.width = ClampWindowDim(w)
+				self.height = ClampWindowDim(h)
+			}
+			.ScaleChanged(s) => {
+				self.dpiScale = ClampDpiScale(s)
+			}
+			.FocusChanged(f) => {
+				self.focused = f
+			}
+			.CloseRequested => {
+				self.shouldClose = true
+			}
+			.Input(_) => {}
+		}
+		.Some(ev)
+	}
+
+	pub fun ShouldClose(self) -> Bool {
+		self.shouldClose
+	}
+
+	pub fun RequestClose(var self) {
+		self.shouldClose = true
+	}
+}
+
+/// Deterministic headless `SurfacePresenter` recording full and dirty-rect commits.
+pub struct MockSurfacePresenter {
+	pub fullPresentCount: I64
+	pub dirtyPresentCount: I64
+	pub lastDirtyRect: Rect
+	pub lastHash64: U64
+	pub lastPresentedPixels: I64
+}
+
+def MockSurfacePresenter {
+	pub fun New() -> MockSurfacePresenter {
+		MockSurfacePresenter{
+			fullPresentCount: 0
+			dirtyPresentCount: 0
+			lastDirtyRect: NewRect(0, 0, 0, 0)
+			lastHash64: 0u64
+			lastPresentedPixels: 0
+		}
+	}
+}
+
+def MockSurfacePresenter: SurfacePresenter {
+	pub fun PresentFull(var self, surf: SoftwareSurface) -> Bool {
+		let w = surf.Width()
+		let h = surf.Height()
+		if w <= 0 || h <= 0 || w > MAX_SURFACE_DIM || h > MAX_SURFACE_DIM || MAX_SURFACE_PIXELS / w < h {
+			return false
+		}
+		self.fullPresentCount += 1
+		self.lastDirtyRect = NewRect(0, 0, w, h)
+		self.lastHash64 = surf.FramebufferHash64()
+		self.lastPresentedPixels = w * h
+		true
+	}
+
+	pub fun PresentDirty(var self, surf: SoftwareSurface, dirty: Rect) -> Bool {
+		let w = surf.Width()
+		let h = surf.Height()
+		if w <= 0 || h <= 0 || w > MAX_SURFACE_DIM || h > MAX_SURFACE_DIM || MAX_SURFACE_PIXELS / w < h {
+			return false
+		}
+		let clipped = dirty.Intersect(NewRect(0, 0, w, h))
+		if clipped.IsEmpty() {
+			return false
+		}
+		self.dirtyPresentCount += 1
+		self.lastDirtyRect = clipped
+		self.lastHash64 = surf.FramebufferHash64()
+		self.lastPresentedPixels = clipped.w * clipped.h
+		true
+	}
+}

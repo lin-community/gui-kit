@@ -1,0 +1,433 @@
+//! Dependency-inversion `FontProvider` / `GlyphRasterizer` traits, UTF-8 safe decoding,
+//! anti-aliased glyph coverage blitting, line wrapping, and built-in 5×7 ASCII fallback.
+//!
+//! External TrueType/CJK rasterizers (e.g. `lin-community/font`) can implement these traits
+//! without introducing heavy dependencies into `gui-kit`.
+
+/// Hard cap on single glyph bitmap width or height (defends against OOM bombs).
+pub const MAX_GLYPH_DIM: I64 = 512
+
+/// Hard cap on total pixels per glyph bitmap (`512 × 512`).
+pub const MAX_GLYPH_PIXELS: I64 = 262144
+
+/// Hard cap on requested font pixel size.
+pub const MAX_FONT_SIZE_PX: I64 = 256
+
+/// 8-bit alpha coverage glyph bitmap produced by a `GlyphRasterizer` or `FontProvider`.
+pub struct GlyphBitmap {
+	pub width: I64
+	pub height: I64
+	pub bearingX: I64
+	pub bearingY: I64
+	pub advanceX: I64
+	pub coverage: List[U8]
+}
+
+/// Measured multi-line text bounding box returned by `MeasureTextWithFont`.
+pub struct TextMetrics {
+	pub width: I64
+	pub height: I64
+	pub lineCount: I64
+	pub ascent: I64
+	pub descent: I64
+}
+
+/// Validates glyph bitmap dimensions and backing coverage slice length safely.
+pub fun IsValidGlyphBitmap(g: GlyphBitmap) -> Bool {
+	if g.width < 0 || g.height < 0 || g.width > MAX_GLYPH_DIM || g.height > MAX_GLYPH_DIM {
+		return false
+	}
+	if g.width == 0 || g.height == 0 {
+		return true
+	}
+	if MAX_GLYPH_PIXELS / g.width < g.height {
+		return false
+	}
+	g.coverage.Len() >= g.width * g.height
+}
+
+/// Low-level glyph rasterization DIP trait (compatible with `lin-community/font`).
+pub trait GlyphRasterizer {
+	fun RasterizerName(self) -> String
+	fun RasterizeCodepoint(self, codepoint: U32, sizePx: I64) -> ?GlyphBitmap
+}
+
+/// Font metrics and glyph provider DIP trait supporting ASCII, CJK, and emoji rendering.
+pub trait FontProvider {
+	fun Name(self) -> String
+	fun LineHeight(self, sizePx: I64) -> I64
+	fun Ascent(self, sizePx: I64) -> I64
+	fun MeasureAdvance(self, codepoint: U32, sizePx: I64) -> I64
+	fun RasterizeGlyph(self, codepoint: U32, sizePx: I64) -> ?GlyphBitmap
+}
+
+/// Clamps requested font pixel size safely into `[1, MAX_FONT_SIZE_PX]`.
+fun ClampFontSize(sizePx: I64) -> I64 {
+	if sizePx < 1 {
+		1
+	} else if sizePx > MAX_FONT_SIZE_PX {
+		MAX_FONT_SIZE_PX
+	} else {
+		sizePx
+	}
+}
+
+/// Decodes one UTF-8 scalar value starting at `offset`, returning `(codepoint, bytesConsumed)`.
+/// Invalid, overlong, surrogate, or truncated sequences safely return `U+FFFD` (`0xFFFD`)
+/// and consume `1` byte so loops always make forward progress.
+pub fun DecodeUtf8At(bytes: Slice[U8], offset: I64) -> struct(U32, I64) {
+	let n = bytes.Len()
+	if offset < 0 || offset >= n {
+		return .(0u32, 0)
+	}
+	let b0 = bytes[offset] as U32
+	if b0 < 0x80u32 {
+		return .(b0, 1)
+	}
+	let rem = n - offset
+	if (b0 & 0xE0u32) == 0xC0u32 && rem >= 2 {
+		let b1 = bytes[offset + 1] as U32
+		if (b1 & 0xC0u32) == 0x80u32 {
+			let cp = ((b0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32)
+			if cp >= 0x80u32 {
+				return .(cp, 2)
+			}
+		}
+		return .(0xFFFDu32, 1)
+	}
+	if (b0 & 0xF0u32) == 0xE0u32 && rem >= 3 {
+		let b1 = bytes[offset + 1] as U32
+		let b2 = bytes[offset + 2] as U32
+		if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 {
+			let cp = ((b0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32)
+			if cp >= 0x800u32 && !(cp >= 0xD800u32 && cp <= 0xDFFFu32) {
+				return .(cp, 3)
+			}
+		}
+		return .(0xFFFDu32, 1)
+	}
+	if (b0 & 0xF8u32) == 0xF0u32 && rem >= 4 {
+		let b1 = bytes[offset + 1] as U32
+		let b2 = bytes[offset + 2] as U32
+		let b3 = bytes[offset + 3] as U32
+		if (b1 & 0xC0u32) == 0x80u32 && (b2 & 0xC0u32) == 0x80u32 && (b3 & 0xC0u32) == 0x80u32 {
+			let cp = ((b0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32)
+			if cp >= 0x10000u32 && cp <= 0x10FFFFu32 {
+				return .(cp, 4)
+			}
+		}
+		return .(0xFFFDu32, 1)
+	}
+	.(0xFFFDu32, 1)
+}
+
+/// Returns `true` for common wide East Asian / emoji codepoint ranges.
+fun IsWideCodepoint(cp: U32) -> Bool {
+	(cp >= 0x1100u32 && cp <= 0x115Fu32) || (cp >= 0x2E80u32 && cp <= 0x9FFFu32) ||
+		(cp >= 0xAC00u32 && cp <= 0xD7A3u32) || (cp >= 0xF900u32 && cp <= 0xFAFFu32) ||
+		(cp >= 0xFF00u32 && cp <= 0xFF60u32) || (cp >= 0x1F300u32 && cp <= 0x1FAFFu32)
+}
+
+/// Built-in zero-dependency 5×7 ASCII bitmap font provider with placeholder fallback
+/// for non-ASCII / CJK / emoji codepoints.
+pub struct BitmapFont5x7 {}
+
+def BitmapFont5x7 {
+	pub fun New() -> BitmapFont5x7 {
+		BitmapFont5x7{}
+	}
+
+	fun ScaleForSize(sizePx: I64) -> I64 {
+		let s = ClampFontSize(sizePx)
+		let sc = s / 7
+		if sc < 1 {
+			1
+		} else if sc > 8 {
+			8
+		} else {
+			sc
+		}
+	}
+
+	fun BuildGlyph(cp: U32, sizePx: I64) -> ?GlyphBitmap {
+		let sc = BitmapFont5x7.ScaleForSize(sizePx)
+		let w = 5 * sc
+		let h = 7 * sc
+		if w > MAX_GLYPH_DIM || h > MAX_GLYPH_DIM || MAX_GLYPH_PIXELS / w < h {
+			return .None
+		}
+		let cov = List[U8].WithCapacity(w * h)
+		var init: I64 = 0
+		for init < w * h {
+			cov.Push(0u8)
+			init += 1
+		}
+		if cp >= 32u32 && cp <= 126u32 {
+			let base = (cp as I64 - 32) * 5
+			var col: I64 = 0
+			for col < 5 {
+				let bits = FONT_5X7[base + col] as I64
+				var row: I64 = 0
+				for row < 7 {
+					if ((bits >> row) & 1) != 0 {
+						var sy: I64 = 0
+						for sy < sc {
+							var sx: I64 = 0
+							for sx < sc {
+								let idx = (row * sc + sy) * w + (col * sc + sx)
+								cov[idx] = 255u8
+								sx += 1
+							}
+							sy += 1
+						}
+					}
+					row += 1
+				}
+				col += 1
+			}
+			return .Some(GlyphBitmap{
+				width: w
+				height: h
+				bearingX: 0
+				bearingY: h
+				advanceX: 6 * sc
+				coverage: cov
+			})
+		}
+		// Fallback tofu box outline for non-ASCII codepoints (never panics or drops width).
+		var y: I64 = 0
+		for y < h {
+			var x: I64 = 0
+			for x < w {
+				let border = y == 0 || y == h - 1 || x == 0 || x == w - 1
+				if border {
+					cov[y * w + x] = 255u8
+				}
+				x += 1
+			}
+			y += 1
+		}
+		let adv = if IsWideCodepoint(cp) { 10 * sc } else { 6 * sc }
+		.Some(GlyphBitmap{
+			width: w
+			height: h
+			bearingX: 0
+			bearingY: h
+			advanceX: adv
+			coverage: cov
+		})
+	}
+}
+
+def BitmapFont5x7: GlyphRasterizer {
+	pub fun RasterizerName(self) -> String {
+		"bitmap-5x7"
+	}
+
+	pub fun RasterizeCodepoint(self, codepoint: U32, sizePx: I64) -> ?GlyphBitmap {
+		BitmapFont5x7.BuildGlyph(codepoint, sizePx)
+	}
+}
+
+def BitmapFont5x7: FontProvider {
+	pub fun Name(self) -> String {
+		"bitmap-5x7"
+	}
+
+	pub fun LineHeight(self, sizePx: I64) -> I64 {
+		8 * BitmapFont5x7.ScaleForSize(sizePx)
+	}
+
+	pub fun Ascent(self, sizePx: I64) -> I64 {
+		7 * BitmapFont5x7.ScaleForSize(sizePx)
+	}
+
+	pub fun MeasureAdvance(self, codepoint: U32, sizePx: I64) -> I64 {
+		let sc = BitmapFont5x7.ScaleForSize(sizePx)
+		if IsWideCodepoint(codepoint) {
+			10 * sc
+		} else {
+			6 * sc
+		}
+	}
+
+	pub fun RasterizeGlyph(self, codepoint: U32, sizePx: I64) -> ?GlyphBitmap {
+		BitmapFont5x7.BuildGlyph(codepoint, sizePx)
+	}
+}
+
+/// Measures multi-line UTF-8 text using any `FontProvider` without overflowing width/height.
+pub fun MeasureTextWithFont[F](provider: F, text: String, sizePx: I64) -> TextMetrics where F: FontProvider {
+	let sz = ClampFontSize(sizePx)
+	let lh = provider.LineHeight(sz)
+	let effLh = if lh < 1 { 1 } else { lh }
+	let asc = provider.Ascent(sz)
+	let desc = if effLh > asc { effLh - asc } else { 0 }
+	let bytes = text.Bytes()
+	let n = bytes.Len()
+	var maxW: I64 = 0
+	var lineW: I64 = 0
+	var lines: I64 = 1
+	var off: I64 = 0
+	for off < n {
+		let dec = DecodeUtf8At(bytes, off)
+		if dec.1 <= 0 {
+			break
+		}
+		off += dec.1
+		if dec.0 == 10u32 {
+			if lineW > maxW {
+				maxW = lineW
+			}
+			lineW = 0
+			lines += 1
+		} else if dec.0 != 13u32 {
+			let adv = provider.MeasureAdvance(dec.0, sz)
+			if adv > 0 {
+				lineW += adv
+			}
+		}
+	}
+	if lineW > maxW {
+		maxW = lineW
+	}
+	TextMetrics{
+		width: maxW
+		height: lines * effLh
+		lineCount: lines
+		ascent: asc
+		descent: desc
+	}
+}
+
+/// Wraps UTF-8 text strictly on codepoint boundaries so no line exceeds `maxWidth` pixels
+/// (except when a single glyph alone is wider than `maxWidth`, preserving forward progress).
+pub fun WrapTextWithFont[F](
+	provider: F,
+	text: String,
+	sizePx: I64,
+	maxWidth: I64,
+) -> List[String] where F: FontProvider {
+	let out: List[String] = []
+	let sz = ClampFontSize(sizePx)
+	let bytes = text.Bytes()
+	let n = bytes.Len()
+	if n == 0 {
+		out.Push("")
+		return out
+	}
+	if maxWidth <= 0 {
+		out.Push(text)
+		return out
+	}
+	var lineStart: I64 = 0
+	var lineW: I64 = 0
+	var off: I64 = 0
+	for off < n {
+		let dec = DecodeUtf8At(bytes, off)
+		if dec.1 <= 0 {
+			break
+		}
+		if dec.0 == 10u32 {
+			out.Push(String.FromBytes(bytes[lineStart..off]))
+			off += dec.1
+			lineStart = off
+			lineW = 0
+			continue
+		}
+		let adv = if dec.0 == 13u32 {
+			0
+		} else {
+			let a = provider.MeasureAdvance(dec.0, sz)
+			if a > 0 { a } else { 0 }
+		}
+		if off > lineStart && lineW + adv > maxWidth {
+			out.Push(String.FromBytes(bytes[lineStart..off]))
+			lineStart = off
+			lineW = adv
+		} else {
+			lineW += adv
+		}
+		off += dec.1
+	}
+	if lineStart <= n {
+		out.Push(String.FromBytes(bytes[lineStart..n]))
+	}
+	out
+}
+
+/// Renders UTF-8 text onto a `SoftwareSurface` using any `FontProvider`, supporting
+/// 8-bit anti-aliased alpha coverage, CJK/emoji codepoints, and strict glyph OOM bounds checks.
+/// Returns the number of glyphs drawn (skipping any invalid/oversized glyph bitmaps safely).
+pub fun DrawTextWithFont[F](
+	var surf: SoftwareSurface,
+	provider: F,
+	x: I64,
+	y: I64,
+	text: String,
+	sizePx: I64,
+	color: U32,
+) -> I64 where F: FontProvider {
+	if surf.Width() == 0 || surf.Height() == 0 || (color & 0xFFu32) == 0u32 {
+		return 0
+	}
+	let sz = ClampFontSize(sizePx)
+	let lh = provider.LineHeight(sz)
+	let effLh = if lh < 1 { 1 } else { lh }
+	let baselineY = y + provider.Ascent(sz)
+	let bytes = text.Bytes()
+	let n = bytes.Len()
+	var penX = x
+	var penBaseY = baselineY
+	var drawn: I64 = 0
+	var off: I64 = 0
+	for off < n {
+		let dec = DecodeUtf8At(bytes, off)
+		if dec.1 <= 0 {
+			break
+		}
+		off += dec.1
+		if dec.0 == 10u32 {
+			penX = x
+			penBaseY += effLh
+			continue
+		}
+		if dec.0 == 13u32 {
+			continue
+		}
+		match provider.RasterizeGlyph(dec.0, sz) {
+			.Some(g) => {
+				if !IsValidGlyphBitmap(g) {
+					continue
+				}
+				let gx0 = penX + g.bearingX
+				let gy0 = penBaseY - g.bearingY
+				let cov = g.coverage.AsSlice()
+				var row: I64 = 0
+				for row < g.height {
+					let rowOff = row * g.width
+					var col: I64 = 0
+					for col < g.width {
+						let alpha = cov[rowOff + col]
+						if alpha > 0u8 {
+							surf.BlendGlyphPixel(gx0 + col, gy0 + row, color, alpha)
+						}
+						col += 1
+					}
+					row += 1
+				}
+				let adv = if g.advanceX > 0 {
+					g.advanceX
+				} else {
+					provider.MeasureAdvance(dec.0, sz)
+				}
+				penX += adv
+				drawn += 1
+			}
+			.None => {
+				penX += provider.MeasureAdvance(dec.0, sz)
+			}
+		}
+	}
+	drawn
+}

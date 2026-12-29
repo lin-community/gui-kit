@@ -493,6 +493,25 @@ def SoftwareSurface {
 		h
 	}
 
+	/// Blends a single pixel using an 8-bit glyph alpha coverage mask (`0..255`).
+	pub fun BlendGlyphPixel(var self, x: I64, y: I64, color: U32, coverage: U8) {
+		if coverage == 0u8 || !self.activeClip.Contains(x, y) {
+			return
+		}
+		let baseA = (color & 0xFFu32) as I64
+		let effA = (baseA * coverage as I64 + 127) / 255
+		if effA <= 0 {
+			return
+		}
+		let src = WithAlpha(color, (if effA > 255 { 255 } else { effA }) as U8)
+		let idx = y * self.width + x
+		if (src & 0xFFu32) == 255u32 {
+			self.pixels[idx] = src
+		} else {
+			self.pixels[idx] = BlendOver(self.pixels[idx], src)
+		}
+	}
+
 	fun PutPixelClipped(var self, x: I64, y: I64, color: U32) {
 		if !self.activeClip.Contains(x, y) {
 			return

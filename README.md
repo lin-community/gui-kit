@@ -18,6 +18,10 @@ Pure-Lin zero-dependency native desktop composite UI widget library with the cro
   - **Basic (`src/widgets_basic.lin`)**: `Button`, `ToggleSwitch`, `Checkbox`, `RadioGroup`, `TextInput` (bounded `MAX_INPUT_LEN = 4096`, cursor/selection/password mask), `TextArea` (viewport-clipped with line numbers), `Select`, `Slider`, `ProgressBar`, `Badge`, `Label`.
   - **Layout & Overlays (`src/widgets_layout.lin`)**: `Tabs` (closable), `SplitPane` (min-size clamping), `DockPanel` (collapsible regions), `MenuBar`, `ContextMenu`, `ToolBar`, `StatusBar`, `Modal`/`Dialog`, bounded `ToastQueue` (`MAX_TOASTS = 16`, TTL eviction).
   - **Data & Media (`src/widgets_data.lin`)**: `VirtualList` (`O(visible)` windowing for 100k+ rows), `DataTable` (windowed, sortable columns, row selection, empty state), `TreeView` (hard depth cap `HARD_TREE_MAX_DEPTH = 64`), `CanvasViewport` (`BlitRgba`), `TimelineScrubber` (multi-track playhead & zoom clamp).
+- **Font Provider & Platform DIP Layer (`src/font_provider.lin`, `src/platform.lin`)**:
+  - `trait FontProvider` & `trait GlyphRasterizer` with built-in `BitmapFont5x7` fallback, strict `DecodeUtf8At` (ASCII / CJK / emoji / invalid byte safe), anti-aliased alpha coverage rendering (`DrawTextWithFont` via `SoftwareSurface.BlendGlyphPixel`), `MeasureTextWithFont`, `WrapTextWithFont`, and OOM glyph caps (`MAX_GLYPH_DIM = 512`, `MAX_GLYPH_PIXELS = 262144`).
+  - `ImeCompositionState` (UTF-8-boundary-aligned preedit text, cursor/selection, `Commit`/`Cancel`/`ApplyToInput`, `MAX_IME_PREEDIT_BYTES = 1024`).
+  - `trait ClipboardBackend` (`MemoryClipboard`), `trait WindowBackend` (`MockWindowBackend` with event queue, resize/DPI clamping, focus & cursor shapes), and `trait SurfacePresenter` (`MockSurfacePresenter` with dirty-rect partial commit clamping & FNV-1a hash tracking).
 
 ## Benchmarks
 
