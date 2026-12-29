@@ -1,6 +1,19 @@
 # gui-kit
 
-纯 Lin 零依赖原生桌面复合 UI 组件库，定义跨层依赖倒置 **`UiSurface` Trait**（`Spec 84 §2.3 #6`），内置 Lin Cyan Editorial 亮/暗双主题 Token 与确定性无头 `SoftwareSurface` RGBA8888 软件光栅后端。100% 纯安全 Lin（零 `unsafe`、零 FFI、零 OS 依赖）。
+[English](README.md) | 简体中文
+
+纯 Lin 零依赖原生桌面复合 UI 组件库，定义跨层依赖倒置 **`UiSurface` Trait**，内置 Lin Cyan Editorial 亮/暗双主题 Token 与确定性无头 `SoftwareSurface` RGBA8888 软件光栅后端。100% 纯安全 Lin（零 `unsafe`、零 FFI、零 OS 依赖）。
+
+## 环境要求
+
+- Lin `>= 0.22.0`
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/gui-kit" = "0.1.0"
+```
 
 ## 核心能力
 

@@ -1,6 +1,19 @@
 # gui-kit
 
-Pure-Lin zero-dependency native desktop composite UI widget library with the cross-layer **`UiSurface` DIP trait** (`Spec 84 §2.3 #6`), Lin Cyan Editorial dual themes, and a deterministic headless `SoftwareSurface` RGBA8888 rasterizer. 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin zero-dependency native desktop composite UI widget library with the cross-layer **`UiSurface` DIP trait**, Lin Cyan Editorial dual themes, and a deterministic headless `SoftwareSurface` RGBA8888 rasterizer. 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+
+## Requirements
+
+- Lin `>= 0.22.0`
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/gui-kit" = "0.1.0"
+```
 
 ## Features
 
