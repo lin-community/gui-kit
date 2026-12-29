@@ -1,0 +1,35 @@
+//! Example: Headless deterministic dashboard rendered onto `SoftwareSurface`
+//! with Lin Cyan Editorial Dark theme, layout helpers, and composite widgets.
+//!
+//! Run from the package root:
+//!   lin run examples/dashboard_surface.lin
+
+import gui_kit
+
+pub fun Main() -> I64 {
+	let theme = gui_kit.DefaultThemeTokens(.Dark)
+	var surf = gui_kit.SoftwareSurface.New(320, 180)
+	surf.Clear(theme.bg)
+
+	let header = gui_kit.NewRect(12, 12, 296, 28)
+	surf.FillRect(header, theme.surface)
+	surf.StrokeRect(header, theme.border, 1)
+	surf.DrawText(20, 22, "gui-kit headless dashboard", theme.text, 1)
+
+	let btnRect = gui_kit.NewRect(12, 52, 120, 28)
+	let btnState = gui_kit.ButtonState{
+		hovered: true
+		active: false
+		focused: false
+		disabled: false
+	}
+	gui_kit.DrawButton(var surf, btnRect, "Apply", .Primary, btnState, theme)
+
+	let barRect = gui_kit.NewRect(12, 92, 296, 14)
+	gui_kit.DrawProgressBar(var surf, barRect, 72.0, 100.0, .Info, theme)
+
+	var presenter = gui_kit.MockSurfacePresenter.New()
+	_ = presenter.PresentFull(surf)
+	Println("surface=${surf.Width()}x${surf.Height()} pixels=${presenter.lastPresentedPixels} hash=${surf.FramebufferHash64()}")
+	0
+}

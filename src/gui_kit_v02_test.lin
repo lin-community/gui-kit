@@ -205,3 +205,114 @@ fun TestImeCompositionClipboardWindowAndDirtyPresenter(t: ^testing.Test) {
 	t.Equal(presenter.lastPresentedPixels, 100)
 	t.Equal(presenter.lastHash64, surf.FramebufferHash64())
 }
+
+@Test
+fun TestRectAndSurfaceOverflowAndClipCaps(t: ^testing.Test) {
+	// Extreme coordinates in Rect.Intersect / Rect.Union must never overflow I64.
+	let huge = NewRect(0x3FFFFFFFFFFFFFF0, 0x3FFFFFFFFFFFFFF0, 1000, 1000)
+	let other = NewRect(0x3FFFFFFFFFFFFFF5, 0x3FFFFFFFFFFFFFF5, 50, 50)
+	let inter = huge.Intersect(other)
+	t.Assert(!inter.IsEmpty())
+	let uni = huge.Union(NewRect(-100, -100, 50, 50))
+	t.Assert(!uni.IsEmpty())
+
+	// Oversized surface clamps safely to MAX_SURFACE_DIM / MAX_SURFACE_PIXELS without OOM.
+	let clamped = SoftwareSurface.New(MAX_SURFACE_DIM + 1000, 2)
+	t.Equal(clamped.Width(), MAX_SURFACE_DIM)
+	t.Equal(clamped.Height(), 2)
+	let emptyNeg = SoftwareSurface.New(-10, -20)
+	t.Equal(emptyNeg.Width(), 0)
+	t.Equal(emptyNeg.Height(), 0)
+
+	// Clip stack enforces MAX_CLIP_DEPTH and restores cleanly on PopClip.
+	var surf = SoftwareSurface.New(64, 64)
+	var i: I64 = 0
+	for i < MAX_CLIP_DEPTH + 10 {
+		_ = surf.PushClip(NewRect(1, 1, 32, 32))
+		i += 1
+	}
+	t.Equal(surf.ClipDepth(), MAX_CLIP_DEPTH)
+	var j: I64 = 0
+	for j < MAX_CLIP_DEPTH + 5 {
+		_ = surf.PopClip()
+		j += 1
+	}
+	t.Equal(surf.ClipDepth(), 0)
+}
+
+@Test
+fun TestLayoutStacksAndToastQueueBounds(t: ^testing.Test) {
+	let items: List[FlexItem] = [
+		FlexFixed("a", 60), FlexGrow("b", 20, 1, 20, 400), FlexGrow("c", 20, 2, 20, 400),
+	]
+	let hOut: List[Rect] = []
+	LayoutHStack(NewRect(0, 0, 320, 40), EdgesAll(10), 10, items.AsSlice(), hOut)
+	t.Equal(hOut.Len(), 3)
+	t.Equal(hOut[0].w, 60)
+	t.Assert(hOut[2].w > hOut[1].w)
+
+	let vOut: List[Rect] = []
+	LayoutVStack(NewRect(0, 0, 200, 200), EdgesAll(8), 4, items.AsSlice(), vOut)
+	t.Equal(vOut.Len(), 3)
+	t.Equal(vOut[0].h, 60)
+
+	// ToastQueue enforces MAX_TOASTS cap and TTL expiration.
+	var toasts = ToastQueue.New(MAX_TOASTS + 10)
+	var k: I64 = 0
+	for k < MAX_TOASTS + 5 {
+		toasts.Push("msg-" + k.ToString(), .Info, 1000)
+		k += 1
+	}
+	t.Equal(toasts.Len(), MAX_TOASTS)
+	toasts.Tick(1000)
+	t.Equal(toasts.Len(), 0)
+}
+
+@Test
+fun TestTextInputMaxLenAndWindowEventQueueCap(t: ^testing.Test) {
+	// TextInputState enforces maxLen without splitting UTF-8 codepoints.
+	var inp = TextInputState.New("", 8, false)
+	inp.Insert("你好世界")
+	t.Assert(inp.value.Len() <= 8)
+	t.Equal(inp.value, "你好") // 6 bytes <= 8
+
+	// MockWindowBackend enforces MAX_WINDOW_EVENTS cap.
+	var win = MockWindowBackend.New(320, 240, 1.0)
+	var pushed: I64 = 0
+	var i: I64 = 0
+	for i < MAX_WINDOW_EVENTS + 10 {
+		if win.PushEvent(.FocusChanged(true)) {
+			pushed += 1
+		}
+		i += 1
+	}
+	t.Equal(pushed, MAX_WINDOW_EVENTS)
+}
+
+@Test
+fun TestThemeModesAndCompositeWidgetsRenderCleanly(t: ^testing.Test) {
+	let dark = DefaultThemeTokens(.Dark)
+	let light = DefaultThemeTokens(.Light)
+	t.Assert(dark.mode.Eq(.Dark))
+	t.Assert(light.mode.Eq(.Light))
+	t.Assert(dark.bg != light.bg)
+
+	var surf = SoftwareSurface.New(240, 160)
+	surf.Clear(light.bg)
+	DrawButton(
+		var surf,
+		NewRect(10, 10, 100, 28),
+		"Submit",
+		.Primary,
+		ButtonState{
+			hovered: false
+			active: true
+			focused: true
+			disabled: false
+		},
+		light,
+	)
+	DrawProgressBar(var surf, NewRect(10, 48, 220, 12), 50.0, 100.0, .Success, light)
+	t.Equal(surf.ClipDepth(), 0)
+	t.Assert(surf.FramebufferHash64() != 0u64)
+}

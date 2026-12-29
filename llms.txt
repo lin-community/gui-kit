@@ -1,0 +1,225 @@
+# Lin Programming Language — LLM Reference (lin 0.22.0-rc.1)
+
+> Auto-generated directly from the compiler's embedded prelude SSOT and source ASTs (`lin doc --format llms`).
+
+## Syntax & Anti-Hallucination Quick Reference
+- **Declarations**: `fun Name(a: I64, b: String) -> I64 { ... }`, `let x = 1` (immutable), `var y = 2` (mutable), `const N = 10`. Visibility: `pub`, `internal`, or private by default. No `fn`, `mut`, `:=`, or mandatory semicolons.
+- **Methods & Traits**: `def Point { pub fun Len(self) -> F64 { ... }; pub fun Move(var self, dx: F64) { ... } }` and `def Point: ToString { ... }` (use `def`, NOT `impl`).
+- **Types & Generics**: `I8/I16/I32/I64/I128/ISize`, `U8/U16/U32/U64/U128/USize`, `F16/F32/F64`, `Bool`, `Char`, `String`, `Unit` (`F16`/`I128`/`U128` are non-FFI-safe across `@Extern`/`@Export`). Generics use brackets: `List[T]`, `Map[K, V]`, `Set[T]`, `?T` (`Option[T]`), `T ! E` (`Result[T, E]`), `^T` (heap ref), `*T` (unsafe raw ptr).
+- **Literals & Strings**: list `[1, 2]`, map `["k": 1]`, empty map `[:]`, struct `Point{ x: 1; y: 2 }` (separate inline fields with `;` or newlines, NOT `,`), byte literal `b'a'`, string interpolation `"hi ${name}"`, multiline indent-stripped `"""..."""` (content begins on next line), and raw strings `#"no "escape""#` / `#"""..."""#`.
+- **Control Flow**: `if cond { ... } else { ... }`, `if let .Some(v) = opt { ... }`, `for x in xs { ... }`, `for cond { ... }` (NO `while` keyword), `match v { .Ok(x) => x; .Err(e) => ... }`, `defer { ... }`.
+- **Error Handling**: `Result[T, E]` is written `T ! E` with `.Ok(v)` / `.Err(e)`. Propagate errors with prefix `try expr` (NOT postfix `?`). Coalesce `?T` with `opt ?? fallback`.
+- **Concurrency**: `let tk = spawn { ... }; tk.Join()`, `Channel[T].New(cap)` (`ch <- v`, `<-ch`), `Mutex[T].New(init)` (`.With[R]((st) => ...)` / `.Get()` / `.Set(v)`).
+- **Attributes & Testing**: `@Test fun TestFoo(t: ^testing.Test)`, `@Bench fun BenchFoo(b: ^testing.Bench)`, `@Derive(.Ord, .ToString)`, `@When(BuildTarget.OS == .Windows)`, `@file:When(...)`, `@Embed("file")`, `@Extern("sym", abi: "c")`.
+- **Machine-Readable CLI**: `lin check --format json`, `lin build --format json`, `lin test --format json`, `lin inspect --format json`, `lin targets --format json`, `lin doc --format llms`, `lin mcp`.
+
+## Module `gui_kit`
+Dependency-inversion `FontProvider` / `GlyphRasterizer` traits, UTF-8 safe decoding,
+- `pub const MAX_GLYPH_DIM: I64` — Hard cap on single glyph bitmap width or height (defends against OOM bombs).
+- `pub const MAX_GLYPH_PIXELS: I64` — Hard cap on total pixels per glyph bitmap (`512 × 512`).
+- `pub const MAX_FONT_SIZE_PX: I64` — Hard cap on requested font pixel size.
+- `pub struct GlyphBitmap { pub width: I64 pub height: I64 pub bearingX: I64 pub bearingY: I64 pub advanceX: I64 pub coverage: List[U8] }` — 8-bit alpha coverage glyph bitmap produced by a `GlyphRasterizer` or `FontProvider`.
+- `pub struct TextMetrics { pub width: I64 pub height: I64 pub lineCount: I64 pub ascent: I64 pub descent: I64 }` — Measured multi-line text bounding box returned by `MeasureTextWithFont`.
+- `pub fun IsValidGlyphBitmap(g: GlyphBitmap) -> Bool` — Validates glyph bitmap dimensions and backing coverage slice length safely.
+- `pub trait GlyphRasterizer { fun RasterizerName(self) -> String fun RasterizeCodepoint(self, codepoint: U32, sizePx: I64) -> Option[GlyphBitmap] }` — Low-level glyph rasterization DIP trait (compatible with `lin-community/font`).
+- `pub trait FontProvider { fun Name(self) -> String fun LineHeight(self, sizePx: I64) -> I64 fun Ascent(self, sizePx: I64) -> I64 fun MeasureAdvance(self, codepoint: U32, sizePx: I64) -> I64 fun RasterizeGlyph(self, codepoint: U32, sizePx: I64) -> Option[GlyphBitmap] }` — Font metrics and glyph provider DIP trait supporting ASCII, CJK, and emoji rendering.
+- `pub fun DecodeUtf8At(bytes: Slice[U8], offset: I64) -> AnonPos(U32,I64)` — Decodes one UTF-8 scalar value starting at `offset`, returning `(codepoint, bytesConsumed)`.
+- `pub struct BitmapFont5x7 {}` — Built-in zero-dependency 5×7 ASCII bitmap font provider with placeholder fallback
+- `pub fun BitmapFont5x7.New() -> BitmapFont5x7` — Built-in zero-dependency 5×7 ASCII bitmap font provider with placeholder fallback
+- `pub fun BitmapFont5x7.RasterizerName(self) -> String`
+- `pub fun BitmapFont5x7.RasterizeCodepoint(self, codepoint: U32, sizePx: I64) -> Option[GlyphBitmap]`
+- `pub fun BitmapFont5x7.Name(self) -> String`
+- `pub fun BitmapFont5x7.LineHeight(self, sizePx: I64) -> I64`
+- `pub fun BitmapFont5x7.Ascent(self, sizePx: I64) -> I64`
+- `pub fun BitmapFont5x7.MeasureAdvance(self, codepoint: U32, sizePx: I64) -> I64`
+- `pub fun BitmapFont5x7.RasterizeGlyph(self, codepoint: U32, sizePx: I64) -> Option[GlyphBitmap]`
+- `pub fun MeasureTextWithFont[F](provider: F, text: String, sizePx: I64) -> TextMetrics` — Measures multi-line UTF-8 text using any `FontProvider` without overflowing width/height.
+- `pub fun WrapTextWithFont[F](provider: F, text: String, sizePx: I64, maxWidth: I64) -> List[String]` — Wraps UTF-8 text strictly on codepoint boundaries so no line exceeds `maxWidth` pixels
+- `pub fun DrawTextWithFont[F](var surf: SoftwareSurface, provider: F, x: I64, y: I64, text: String, sizePx: I64, color: U32) -> I64` — Renders UTF-8 text onto a `SoftwareSurface` using any `FontProvider`, supporting
+- `pub struct Edges { pub top: I64 pub right: I64 pub bottom: I64 pub left: I64 }` — Box spacing edges (pixels).
+- `pub fun EdgesAll(v: I64) -> Edges`
+- `pub fun EdgesXY(h: I64, v: I64) -> Edges`
+- `pub enum Align { Start Center End Stretch }`
+- `pub enum Justify { Start Center End SpaceBetween }`
+- `pub struct FlexItem { pub id: String pub basis: I64 pub grow: I64 pub minSize: I64 pub maxSize: I64 }` — Flex layout child specification.
+- `pub fun FlexFixed(id: String, basis: I64) -> FlexItem`
+- `pub fun FlexGrow(id: String, basis: I64, grow: I64, minSize: I64, maxSize: I64) -> FlexItem`
+- `pub fun LayoutHStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem], out: List[Rect])` — Computes horizontal flex layout rects into `out` (clears and reuses capacity).
+- `pub fun LayoutVStack(bounds: Rect, pad: Edges, gap: I64, items: Slice[FlexItem], out: List[Rect])` — Computes vertical flex layout rects into `out` (clears and reuses capacity).
+- `pub fun LayoutGrid(bounds: Rect, cols: I64, rows: I64, gap: I64, pad: Edges, out: List[Rect])` — Computes a uniform `cols × rows` grid into `out` (clears and reuses capacity).
+- `pub const KEY_TAB: I64`
+- `pub const KEY_ENTER: I64`
+- `pub const KEY_ESCAPE: I64`
+- `pub const KEY_BACKSPACE: I64`
+- `pub const KEY_LEFT: I64`
+- `pub const KEY_UP: I64`
+- `pub const KEY_RIGHT: I64`
+- `pub const KEY_DOWN: I64`
+- `pub const MOD_SHIFT: I64`
+- `pub const MOD_CTRL: I64`
+- `pub const MOD_ALT: I64`
+- `pub enum InputEvent { MouseMove(I64, I64) MouseDown(I64, I64, I64) MouseUp(I64, I64, I64) MouseWheel(I64, I64, I64) KeyDown(I64, I64) TextInput(String) }` — Unified platform-independent desktop input event.
+- `pub struct UiState { pub mouseX: I64 pub mouseY: I64 pub mouseDown: Bool pub hoveredId: String pub activeId: String pub focusedId: String pub focusOrder: List[String] pub scrollY: I64 pub dirtyRect: Rect pub hasDirty: Bool }` — Centralized interaction state: pointer, hover/active/focus ring, scroll, and dirty rect.
+- `pub fun UiState.New() -> UiState`
+- `pub fun UiState.RegisterFocusable(var self, id: String)`
+- `pub fun UiState.ClearFocusOrder(var self)`
+- `pub fun UiState.FocusNext(var self)`
+- `pub fun UiState.FocusPrev(var self)`
+- `pub fun UiState.MarkDirty(var self, rect: Rect)`
+- `pub fun UiState.ClearDirty(var self)`
+- `pub fun UiState.HandleEvent(var self, ev: InputEvent)`
+- `pub const MAX_CLIPBOARD_BYTES: I64` — Hard byte cap for `MemoryClipboard` payloads (1 MiB).
+- `pub const MAX_IME_PREEDIT_BYTES: I64` — Hard byte cap for `ImeCompositionState` preedit text.
+- `pub const MAX_WINDOW_EVENTS: I64` — Maximum queued events held by `MockWindowBackend`.
+- `pub struct ImeCompositionState { pub preedit: String pub cursor: I64 pub selStart: I64 pub selEnd: I64 pub active: Bool pub maxLen: I64 }` — Tracks active Input Method Editor (IME) preedit text, cursor, and selection range
+- `pub fun ImeCompositionState.New(maxLen: I64) -> ImeCompositionState`
+- `pub fun ImeCompositionState.Start(var self)` — Begins an IME composition session.
+- `pub fun ImeCompositionState.SetPreedit(var self, text: String, cursor: I64, selStart: I64, selEnd: I64)` — Updates preedit text, cursor, and selection range safely on UTF-8 codepoint boundaries.
+- `pub fun ImeCompositionState.MoveCursorLeft(var self)` — Moves preedit cursor left by one UTF-8 scalar value.
+- `pub fun ImeCompositionState.MoveCursorRight(var self)` — Moves preedit cursor right by one UTF-8 scalar value.
+- `pub fun ImeCompositionState.Commit(var self) -> String` — Commits the current preedit string and resets composition state.
+- `pub fun ImeCompositionState.Cancel(var self)` — Cancels the active composition session, discarding preedit text.
+- `pub fun ImeCompositionState.ApplyToInput(var self, var input: TextInputState, commit: Bool)` — Commits (when `commit == true`) into `input` or discards preedit state.
+- `pub fun ImeCompositionState.ComposeDisplay(self, before: String, after: String) -> String` — Returns the preview text combining `before + preedit + after` while composing.
+- `pub trait ClipboardBackend { fun GetText(self) -> String fun SetText(var self, text: String) -> Bool fun Clear(var self) }` — Cross-platform clipboard dependency-inversion trait.
+- `pub struct MemoryClipboard { pub maxBytes: I64 pub writeCount: I64 /* private fields */ }` — Deterministic headless clipboard backend enforcing `MAX_CLIPBOARD_BYTES`.
+- `pub fun MemoryClipboard.New(maxBytes: I64) -> MemoryClipboard`
+- `pub fun MemoryClipboard.GetText(self) -> String`
+- `pub fun MemoryClipboard.SetText(var self, text: String) -> Bool`
+- `pub fun MemoryClipboard.Clear(var self)`
+- `pub enum CursorShape { Default Pointer Text Crosshair ResizeH ResizeV NotAllowed }` — Standard desktop cursor shapes requested from the host windowing layer.
+- `pub fun CursorShape.Eq(self, other: CursorShape) -> Bool`
+- `pub enum WindowEvent { Resized(I64, I64) ScaleChanged(F64) FocusChanged(Bool) CloseRequested Input(InputEvent) }` — Platform-independent window event emitted by a `WindowBackend`.
+- `pub trait WindowBackend { fun Width(self) -> I64 fun Height(self) -> I64 fun DpiScale(self) -> F64 fun Focused(self) -> Bool fun Cursor(self) -> CursorShape fun SetTitle(var self, title: String) fun SetCursor(var self, cursor: CursorShape) fun PollEvent(var self) -> Option[WindowEvent] fun ShouldClose(self) -> Bool fun RequestClose(var self) }` — Cross-platform host window dependency-inversion trait.
+- `pub trait SurfacePresenter { fun PresentFull(var self, surf: SoftwareSurface) -> Bool fun PresentDirty(var self, surf: SoftwareSurface, dirty: Rect) -> Bool }` — Cross-platform framebuffer presentation DIP trait supporting dirty-rect commits.
+- `pub struct MockWindowBackend { pub title: String /* private fields */ }` — Deterministic headless `WindowBackend` for CI, testing, and WASM environments.
+- `pub fun MockWindowBackend.New(width: I64, height: I64, dpiScale: F64) -> MockWindowBackend`
+- `pub fun MockWindowBackend.PushEvent(var self, ev: WindowEvent) -> Bool` — Enqueues a synthetic event, returning `false` when the queue reaches `MAX_WINDOW_EVENTS`.
+- `pub fun MockWindowBackend.Width(self) -> I64`
+- `pub fun MockWindowBackend.Height(self) -> I64`
+- `pub fun MockWindowBackend.DpiScale(self) -> F64`
+- `pub fun MockWindowBackend.Focused(self) -> Bool`
+- `pub fun MockWindowBackend.Cursor(self) -> CursorShape`
+- `pub fun MockWindowBackend.SetTitle(var self, title: String)`
+- `pub fun MockWindowBackend.SetCursor(var self, cursor: CursorShape)`
+- `pub fun MockWindowBackend.PollEvent(var self) -> Option[WindowEvent]`
+- `pub fun MockWindowBackend.ShouldClose(self) -> Bool`
+- `pub fun MockWindowBackend.RequestClose(var self)`
+- `pub struct MockSurfacePresenter { pub fullPresentCount: I64 pub dirtyPresentCount: I64 pub lastDirtyRect: Rect pub lastHash64: U64 pub lastPresentedPixels: I64 }` — Deterministic headless `SurfacePresenter` recording full and dirty-rect commits.
+- `pub fun MockSurfacePresenter.New() -> MockSurfacePresenter`
+- `pub fun MockSurfacePresenter.PresentFull(var self, surf: SoftwareSurface) -> Bool`
+- `pub fun MockSurfacePresenter.PresentDirty(var self, surf: SoftwareSurface, dirty: Rect) -> Bool`
+- `pub const MAX_CLIP_DEPTH: I64` — Hard cap on clip stack nesting depth.
+- `pub const MAX_SURFACE_DIM: I64` — Hard cap on single surface width or height (defends against OOM bombs).
+- `pub const MAX_SURFACE_PIXELS: I64` — Hard cap on total pixels (`4096 * 4096 = 16M` pixels = 64 MiB RGBA8888).
+- `pub struct Rect { pub x: I64 pub y: I64 pub w: I64 pub h: I64 }` — Axis-aligned integer rectangle in surface coordinates.
+- `pub fun NewRect(x: I64, y: I64, w: I64, h: I64) -> Rect`
+- `pub fun Rect.IsEmpty(self) -> Bool`
+- `pub fun Rect.Contains(self, px: I64, py: I64) -> Bool`
+- `pub fun Rect.Intersect(self, other: Rect) -> Rect`
+- `pub fun Rect.Union(self, other: Rect) -> Rect`
+- `pub fun Rect.Inset(self, top: I64, right: I64, bottom: I64, left: I64) -> Rect`
+- `pub trait UiSurface { fun Width(self) -> I64 fun Height(self) -> I64 fun Clear(var self, color: U32) fun PushClip(var self, rect: Rect) -> Bool fun PopClip(var self) -> Bool fun FillRect(var self, rect: Rect, color: U32) fun StrokeRect(var self, rect: Rect, color: U32, thickness: I64) fun DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32) fun DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64) fun BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32]) }` — Dependency-inversion rendering surface trait (`Spec 84 §2.3 #6`).
+- `pub enum DrawCmdKind { Clear PushClip PopClip FillRect StrokeRect DrawLine DrawText }`
+- `pub struct DrawCmd { pub kind: DrawCmdKind pub rect: Rect pub x1: I64 pub y1: I64 pub color: U32 pub param: I64 pub text: String }`
+- `pub struct DrawCmdBuffer { /* private fields */ }` — Reusable command list that retains its backing allocation across frames via `Reset()`.
+- `pub fun DrawCmdBuffer.New(capacity: I64) -> DrawCmdBuffer`
+- `pub fun DrawCmdBuffer.Reset(var self)`
+- `pub fun DrawCmdBuffer.Len(self) -> I64`
+- `pub fun DrawCmdBuffer.PushClear(var self, color: U32)`
+- `pub fun DrawCmdBuffer.PushClip(var self, rect: Rect)`
+- `pub fun DrawCmdBuffer.PushPopClip(var self)`
+- `pub fun DrawCmdBuffer.PushFillRect(var self, rect: Rect, color: U32)`
+- `pub fun DrawCmdBuffer.PushStrokeRect(var self, rect: Rect, color: U32, thickness: I64)`
+- `pub fun DrawCmdBuffer.PushLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32)`
+- `pub fun DrawCmdBuffer.PushText(var self, x: I64, y: I64, text: String, color: U32, scale: I64)`
+- `pub fun DrawCmdBuffer.FlushToSurface[S](self, var surf: S)`
+- `pub struct SoftwareSurface { /* private fields */ }` — Headless RGBA8888 software framebuffer implementing `UiSurface`.
+- `pub fun SoftwareSurface.New(width: I64, height: I64) -> SoftwareSurface` — Creates a zero-initialized `width × height` RGBA8888 software surface.
+- `pub fun SoftwareSurface.PixelAt(self, x: I64, y: I64) -> U32`
+- `pub fun SoftwareSurface.Pixels(self) -> Slice[U32]`
+- `pub fun SoftwareSurface.ClipDepth(self) -> I64`
+- `pub fun SoftwareSurface.NonZeroPixelCount(self) -> I64`
+- `pub fun SoftwareSurface.FramebufferHash64(self) -> U64` — Returns a deterministic 64-bit FNV-1a hash of dimensions and all RGBA8888 pixels.
+- `pub fun SoftwareSurface.BlendGlyphPixel(var self, x: I64, y: I64, color: U32, coverage: U8)` — Blends a single pixel using an 8-bit glyph alpha coverage mask (`0..255`).
+- `pub fun SoftwareSurface.Width(self) -> I64`
+- `pub fun SoftwareSurface.Height(self) -> I64`
+- `pub fun SoftwareSurface.Clear(var self, color: U32)`
+- `pub fun SoftwareSurface.PushClip(var self, rect: Rect) -> Bool`
+- `pub fun SoftwareSurface.PopClip(var self) -> Bool`
+- `pub fun SoftwareSurface.FillRect(var self, rect: Rect, color: U32)`
+- `pub fun SoftwareSurface.StrokeRect(var self, rect: Rect, color: U32, thickness: I64)`
+- `pub fun SoftwareSurface.DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32)`
+- `pub fun SoftwareSurface.DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64)`
+- `pub fun SoftwareSurface.BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32])`
+- `pub fun Rgba(r: U8, g: U8, b: U8, a: U8) -> U32` — Packs 8-bit `(r, g, b, a)` channels into a target-independent RGBA8888 `U32`.
+- `pub fun Rgb(r: U8, g: U8, b: U8) -> U32` — Packs opaque 8-bit `(r, g, b)` channels into RGBA8888 `U32` (`a = 255`).
+- `pub fun ColorR(c: U32) -> U8`
+- `pub fun ColorG(c: U32) -> U8`
+- `pub fun ColorB(c: U32) -> U8`
+- `pub fun ColorA(c: U32) -> U8`
+- `pub fun WithAlpha(c: U32, alpha: U8) -> U32`
+- `pub fun BlendOver(dst: U32, src: U32) -> U32` — Exact integer source-over alpha blending (`src` over `dst`).
+- `pub enum ThemeMode { Dark Light }` — Supported desktop theme modes.
+- `pub fun ThemeMode.Eq(self, other: ThemeMode) -> Bool`
+- `pub fun ThemeMode.ToString(self) -> String`
+- `pub struct ThemeTokens { pub mode: ThemeMode pub bg: U32 pub surface: U32 pub surfaceAlt: U32 pub surfaceHover: U32 pub border: U32 pub text: U32 pub textMuted: U32 pub accent: U32 pub accentHover: U32 pub accentText: U32 pub success: U32 pub warning: U32 pub danger: U32 pub info: U32 pub focusRing: U32 pub scrim: U32 pub radiusSm: I64 pub radiusMd: I64 pub spaceXs: I64 pub spaceSm: I64 pub spaceMd: I64 pub spaceLg: I64 pub charW: I64 pub charH: I64 pub lineHeight: I64 }` — Complete desktop color and metric tokens for Lin Cyan Editorial themes.
+- `pub fun DefaultThemeTokens(mode: ThemeMode) -> ThemeTokens` — Returns the default Lin Cyan Editorial theme tokens for `mode`.
+- `pub const MAX_INPUT_LEN: I64` — Maximum allowed byte length inside `TextInputState` (defends against OOM bombs).
+- `pub enum BadgeTone { Neutral Accent Success Warning Danger Info }`
+- `pub fun DrawLabel[S](var surf: S, bounds: Rect, text: String, color: U32)`
+- `pub fun DrawBadge[S](var surf: S, bounds: Rect, text: String, tone: BadgeTone, theme: ThemeTokens)`
+- `pub enum ButtonVariant { Primary Secondary Ghost Danger }`
+- `pub struct ButtonState { pub hovered: Bool pub active: Bool pub focused: Bool pub disabled: Bool }`
+- `pub fun DrawButton[S](var surf: S, bounds: Rect, label: String, variant: ButtonVariant, st: ButtonState, theme: ThemeTokens)`
+- `pub fun DrawToggleSwitch[S](var surf: S, bounds: Rect, on: Bool, focused: Bool, theme: ThemeTokens)`
+- `pub fun DrawCheckbox[S](var surf: S, bounds: Rect, checked: Bool, label: String, focused: Bool, theme: ThemeTokens)`
+- `pub fun DrawRadioGroup[S](var surf: S, bounds: Rect, options: Slice[String], selectedIdx: I64, theme: ThemeTokens)`
+- `pub struct TextInputState { pub value: String pub cursor: I64 pub selStart: I64 pub selEnd: I64 pub password: Bool pub placeholder: String pub maxLen: I64 }`
+- `pub fun TextInputState.New(initial: String, maxLen: I64, password: Bool) -> TextInputState`
+- `pub fun TextInputState.Insert(var self, text: String)` — Inserts ASCII/UTF-8 text at the cursor, strictly clamped to `maxLen` on UTF-8 boundaries.
+- `pub fun TextInputState.Backspace(var self)`
+- `pub fun TextInputState.MoveLeft(var self)`
+- `pub fun TextInputState.MoveRight(var self)`
+- `pub fun TextInputState.SelectAll(var self)`
+- `pub fun TextInputState.DisplayText(self) -> String`
+- `pub fun DrawTextInput[S](var surf: S, bounds: Rect, st: TextInputState, focused: Bool, theme: ThemeTokens)`
+- `pub fun DrawTextArea[S](var surf: S, bounds: Rect, lines: Slice[String], scrollLine: I64, showLineNumbers: Bool, theme: ThemeTokens)`
+- `pub fun DrawSelect[S](var surf: S, bounds: Rect, options: Slice[String], selectedIdx: I64, open: Bool, theme: ThemeTokens)`
+- `pub fun DrawProgressBar[S](var surf: S, bounds: Rect, value: F64, maxVal: F64, tone: BadgeTone, theme: ThemeTokens)`
+- `pub fun DrawSlider[S](var surf: S, bounds: Rect, value: F64, minVal: F64, maxVal: F64, focused: Bool, theme: ThemeTokens)`
+- `pub const HARD_TREE_MAX_DEPTH: I64` — Hard maximum recursion depth for desktop `TreeView` (defends against nesting DoS bombs).
+- `pub struct VisibleRange { pub start: I64 pub end: I64 }` — Computed visible range `[start, end)` for windowed rendering.
+- `pub fun ComputeVisibleRange(totalItems: I64, rowHeight: I64, scrollY: I64, viewportH: I64) -> VisibleRange` — Computes the exact `O(1)` visible slice `[start, end)` for `totalItems` rows.
+- `pub fun DrawVirtualList[S](var surf: S, bounds: Rect, totalItems: I64, rowHeight: I64, scrollY: I64, selectedIdx: I64, getLabel: Func(I64)->String, theme: ThemeTokens) -> I64` — Draws only the visible rows from `totalItems` using `getLabel(rowIdx)`.
+- `pub struct DataColumn { pub label: String pub width: I64 }`
+- `pub struct DataTableRow { pub cells: List[String] }`
+- `pub fun DrawDataTable[S](var surf: S, bounds: Rect, cols: Slice[DataColumn], rows: Slice[DataTableRow], rowHeight: I64, scrollY: I64, sortCol: I64, sortAsc: Bool, selectedRow: I64, emptyText: String, theme: ThemeTokens) -> I64`
+- `pub struct TreeNode { pub id: String pub label: String pub expanded: Bool pub selected: Bool pub children: List[TreeNode] }`
+- `pub fun DrawTreeView[S](var surf: S, bounds: Rect, roots: Slice[TreeNode], rowH: I64, maxDepth: I64, theme: ThemeTokens) -> I64` — Draws a depth-bounded `TreeView`; clamps `maxDepth` to `[1, HARD_TREE_MAX_DEPTH]`.
+- `pub fun DrawCanvasViewport[S](var surf: S, bounds: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32], theme: ThemeTokens)`
+- `pub struct TimelineTrack { pub label: String pub startMs: I64 pub endMs: I64 pub color: U32 }`
+- `pub fun DrawTimelineScrubber[S](var surf: S, bounds: Rect, durationMs: I64, playheadMs: I64, zoom: F64, tracks: Slice[TimelineTrack], theme: ThemeTokens)`
+- `pub const MAX_TOASTS: I64` — Hard capacity cap for `ToastQueue`.
+- `pub struct TabEntry { pub id: String pub label: String pub closable: Bool }`
+- `pub fun DrawTabs[S](var surf: S, bounds: Rect, tabs: Slice[TabEntry], activeIdx: I64, theme: ThemeTokens)`
+- `pub struct SplitResult { pub first: Rect pub splitter: Rect pub second: Rect }`
+- `pub fun ComputeSplitPane(bounds: Rect, horizontal: Bool, ratio: F64, splitterThickness: I64, minFirst: I64, minSecond: I64) -> SplitResult` — Computes horizontal or vertical `SplitPane` rectangles with min-size clamping.
+- `pub fun DrawSplitter[S](var surf: S, rect: Rect, hovered: Bool, theme: ThemeTokens)`
+- `pub struct DockConfig { pub topH: I64 pub bottomH: I64 pub leftW: I64 pub rightW: I64 pub showTop: Bool pub showBottom: Bool pub showLeft: Bool pub showRight: Bool }`
+- `pub struct DockLayout { pub top: Rect pub bottom: Rect pub left: Rect pub right: Rect pub center: Rect }`
+- `pub fun ComputeDockLayout(bounds: Rect, cfg: DockConfig) -> DockLayout`
+- `pub struct MenuItem { pub id: String pub label: String pub shortcut: String pub disabled: Bool }`
+- `pub fun DrawMenuBar[S](var surf: S, bounds: Rect, items: Slice[String], activeIdx: I64, theme: ThemeTokens)`
+- `pub fun DrawContextMenu[S](var surf: S, x: I64, y: I64, width: I64, items: Slice[MenuItem], hoveredIdx: I64, open: Bool, theme: ThemeTokens)`
+- `pub fun DrawToolBar[S](var surf: S, bounds: Rect, title: String, theme: ThemeTokens)`
+- `pub fun DrawStatusBar[S](var surf: S, bounds: Rect, leftText: String, rightText: String, theme: ThemeTokens)`
+- `pub fun DrawModal[S](var surf: S, viewport: Rect, dialogW: I64, dialogH: I64, title: String, message: String, open: Bool, theme: ThemeTokens) -> Rect`
+- `pub struct ToastItem { pub message: String pub tone: BadgeTone pub ttlMs: I64 }`
+- `pub struct ToastQueue { /* private fields */ }`
+- `pub fun ToastQueue.New(capacity: I64) -> ToastQueue`
+- `pub fun ToastQueue.Push(var self, message: String, tone: BadgeTone, ttlMs: I64)`
+- `pub fun ToastQueue.Tick(var self, deltaMs: I64)`
+- `pub fun ToastQueue.Len(self) -> I64`
+- `pub fun ToastQueue.Draw[S](self, var surf: S, viewport: Rect, theme: ThemeTokens)`
+
