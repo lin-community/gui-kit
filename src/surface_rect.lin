@@ -1,0 +1,235 @@
+//! Integer rectangle bounds (`Rect`, `NewRect`) and surface safety limits
+//! shared across `UiSurface`, `DrawCmdBuffer`, and `SoftwareSurface`.
+
+/// Hard cap on clip stack nesting depth.
+pub const MAX_CLIP_DEPTH: I64 = 64
+
+/// Hard cap on single surface width or height (defends against OOM bombs).
+pub const MAX_SURFACE_DIM: I64 = 8192
+
+/// Hard cap on total pixels (`4096 * 4096 = 16M` pixels = 64 MiB RGBA8888).
+pub const MAX_SURFACE_PIXELS: I64 = 16777216
+
+/// Axis-aligned integer rectangle in surface coordinates.
+pub struct Rect {
+	pub x: I64
+	pub y: I64
+	pub w: I64
+	pub h: I64
+}
+
+pub fun NewRect(x: I64, y: I64, w: I64, h: I64) -> Rect {
+	Rect{
+		x: x
+		y: y
+		w: if w < 0 { 0 } else { w }
+		h: if h < 0 { 0 } else { h }
+	}
+}
+
+/// Overflow-safe exclusive right coordinate clamped to `[0, limit]`.
+fun ClampCoord(v: I64, limit: I64) -> I64 {
+	if v < 0 {
+		0
+	} else if v > limit {
+		limit
+	} else {
+		v
+	}
+}
+
+/// Overflow-safe exclusive end coordinate `min(start + size, limit)`.
+fun SafeEnd(start: I64, size: I64, limit: I64) -> I64 {
+	if size <= 0 || start >= limit {
+		return if start < 0 {
+			0
+		} else if start > limit {
+			limit
+		} else {
+			start
+		}
+	}
+	if start < 0 {
+		let rem = size + start
+		if rem <= 0 {
+			return 0
+		}
+		return if rem > limit { limit } else { rem }
+	}
+	let room = limit - start
+	if size > room { limit } else { start + size }
+}
+
+def Rect {
+	pub fun IsEmpty(self) -> Bool {
+		self.w <= 0 || self.h <= 0
+	}
+
+	pub fun Contains(self, px: I64, py: I64) -> Bool {
+		if self.w <= 0 || self.h <= 0 || px < self.x || py < self.y {
+			return false
+		}
+		px - self.x < self.w && py - self.y < self.h
+	}
+
+	pub fun Intersect(self, other: Rect) -> Rect {
+		if self.IsEmpty() || other.IsEmpty() {
+			return NewRect(0, 0, 0, 0)
+		}
+		let x0 = if self.x > other.x { self.x } else { other.x }
+		let y0 = if self.y > other.y { self.y } else { other.y }
+		// Safe subtraction bounds to avoid `x + w` overflow on huge coordinates.
+		let ax1 = if self.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.x + self.w
+		}
+		let bx1 = if other.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.x + other.w
+		}
+		let ay1 = if self.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.y + self.h
+		}
+		let by1 = if other.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.y + other.h
+		}
+		let x1 = if ax1 < bx1 { ax1 } else { bx1 }
+		let y1 = if ay1 < by1 { ay1 } else { by1 }
+		if x1 <= x0 || y1 <= y0 {
+			NewRect(0, 0, 0, 0)
+		} else {
+			Rect{
+				x: x0
+				y: y0
+				w: x1 - x0
+				h: y1 - y0
+			}
+		}
+	}
+
+	pub fun Union(self, other: Rect) -> Rect {
+		if self.IsEmpty() {
+			return other
+		}
+		if other.IsEmpty() {
+			return self
+		}
+		let rawX0 = if self.x < other.x { self.x } else { other.x }
+		let rawY0 = if self.y < other.y { self.y } else { other.y }
+		let x0 = if rawX0 < -0x4000000000000000 {
+			-0x4000000000000000
+		} else if rawX0 > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			rawX0
+		}
+		let y0 = if rawY0 < -0x4000000000000000 {
+			-0x4000000000000000
+		} else if rawY0 > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			rawY0
+		}
+		let ax1 = if self.x < -0x4000000000000000 {
+			let rem = self.w + (self.x + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if self.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.w > 0x3FFFFFFFFFFFFFFF - self.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.x + self.w
+		}
+		let bx1 = if other.x < -0x4000000000000000 {
+			let rem = other.w + (other.x + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if other.x > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.w > 0x3FFFFFFFFFFFFFFF - other.x {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.x + other.w
+		}
+		let ay1 = if self.y < -0x4000000000000000 {
+			let rem = self.h + (self.y + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if self.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if self.h > 0x3FFFFFFFFFFFFFFF - self.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			self.y + self.h
+		}
+		let by1 = if other.y < -0x4000000000000000 {
+			let rem = other.h + (other.y + 0x4000000000000000)
+			if rem <= 0 {
+				-0x4000000000000000
+			} else if rem > 0x7FFFFFFFFFFFFFFF {
+				0x3FFFFFFFFFFFFFFF
+			} else {
+				-0x4000000000000000 + rem
+			}
+		} else if other.y > 0x3FFFFFFFFFFFFFFF {
+			0x3FFFFFFFFFFFFFFF
+		} else if other.h > 0x3FFFFFFFFFFFFFFF - other.y {
+			0x3FFFFFFFFFFFFFFF
+		} else {
+			other.y + other.h
+		}
+		let x1 = if ax1 > bx1 { ax1 } else { bx1 }
+		let y1 = if ay1 > by1 { ay1 } else { by1 }
+		Rect{
+			x: x0
+			y: y0
+			w: if x1 > x0 { x1 - x0 } else { 0 }
+			h: if y1 > y0 { y1 - y0 } else { 0 }
+		}
+	}
+
+	pub fun Inset(self, top: I64, right: I64, bottom: I64, left: I64) -> Rect {
+		let nw = self.w - left - right
+		let nh = self.h - top - bottom
+		if nw <= 0 || nh <= 0 {
+			NewRect(self.x + left, self.y + top, 0, 0)
+		} else {
+			Rect{
+				x: self.x + left
+				y: self.y + top
+				w: nw
+				h: nh
+			}
+		}
+	}
+}

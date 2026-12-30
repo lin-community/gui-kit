@@ -1,0 +1,162 @@
+//! Cross-layer DIP `UiSurface` trait (`Spec 84 §2.3 #6`) and reusable `DrawCmdBuffer`
+//! command batching stream.
+
+/// Dependency-inversion rendering surface trait (`Spec 84 §2.3 #6`).
+/// Implemented by the built-in headless `SoftwareSurface`, and intended to be
+/// implemented upward by L4 `window`/`wgpu` or `wasm32-none` Canvas2D adapters.
+pub trait UiSurface {
+	fun Width(self) -> I64
+	fun Height(self) -> I64
+	fun Clear(var self, color: U32)
+	fun PushClip(var self, rect: Rect) -> Bool
+	fun PopClip(var self) -> Bool
+	fun FillRect(var self, rect: Rect, color: U32)
+	fun StrokeRect(var self, rect: Rect, color: U32, thickness: I64)
+	fun DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32)
+	fun DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64)
+	fun BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32])
+}
+
+// --- DrawCmdBuffer (reusable command stream batching) ---
+
+pub enum DrawCmdKind {
+	Clear
+	PushClip
+	PopClip
+	FillRect
+	StrokeRect
+	DrawLine
+	DrawText
+}
+
+pub struct DrawCmd {
+	pub kind: DrawCmdKind
+	pub rect: Rect
+	pub x1: I64
+	pub y1: I64
+	pub color: U32
+	pub param: I64
+	pub text: String
+}
+
+/// Reusable command list that retains its backing allocation across frames via `Reset()`.
+pub struct DrawCmdBuffer {
+	cmds: List[DrawCmd]
+}
+
+def DrawCmdBuffer {
+	pub fun New(capacity: I64) -> DrawCmdBuffer {
+		let cap = if capacity < 16 { 16 } else { capacity }
+		DrawCmdBuffer{ cmds: List[DrawCmd].WithCapacity(cap) }
+	}
+
+	pub fun Reset(var self) {
+		self.cmds.Clear()
+	}
+
+	pub fun Len(self) -> I64 {
+		self.cmds.Len()
+	}
+
+	pub fun PushClear(var self, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .Clear
+			rect: NewRect(0, 0, 0, 0)
+			x1: 0
+			y1: 0
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushClip(var self, rect: Rect) {
+		self.cmds.Push(DrawCmd{
+			kind: .PushClip
+			rect: rect
+			x1: 0
+			y1: 0
+			color: 0u32
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushPopClip(var self) {
+		self.cmds.Push(DrawCmd{
+			kind: .PopClip
+			rect: NewRect(0, 0, 0, 0)
+			x1: 0
+			y1: 0
+			color: 0u32
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushFillRect(var self, rect: Rect, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .FillRect
+			rect: rect
+			x1: 0
+			y1: 0
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushStrokeRect(var self, rect: Rect, color: U32, thickness: I64) {
+		self.cmds.Push(DrawCmd{
+			kind: .StrokeRect
+			rect: rect
+			x1: 0
+			y1: 0
+			color: color
+			param: thickness
+			text: ""
+		})
+	}
+
+	pub fun PushLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32) {
+		self.cmds.Push(DrawCmd{
+			kind: .DrawLine
+			rect: NewRect(x0, y0, 0, 0)
+			x1: x1
+			y1: y1
+			color: color
+			param: 0
+			text: ""
+		})
+	}
+
+	pub fun PushText(var self, x: I64, y: I64, text: String, color: U32, scale: I64) {
+		self.cmds.Push(DrawCmd{
+			kind: .DrawText
+			rect: NewRect(x, y, 0, 0)
+			x1: 0
+			y1: 0
+			color: color
+			param: scale
+			text: text
+		})
+	}
+
+	pub fun FlushToSurface[S](self, var surf: S) where S: UiSurface {
+		var i: I64 = 0
+		let n = self.cmds.Len()
+		for i < n {
+			let cmd = self.cmds[i]
+			match cmd.kind {
+				.Clear => surf.Clear(cmd.color)
+				.PushClip => _ = surf.PushClip(cmd.rect)
+				.PopClip => _ = surf.PopClip()
+				.FillRect => surf.FillRect(cmd.rect, cmd.color)
+				.StrokeRect => surf.StrokeRect(cmd.rect, cmd.color, cmd.param)
+				.DrawLine => surf.DrawLine(cmd.rect.x, cmd.rect.y, cmd.x1, cmd.y1, cmd.color)
+				.DrawText => surf.DrawText(cmd.rect.x, cmd.rect.y, cmd.text, cmd.color, cmd.param)
+			}
+			i += 1
+		}
+	}
+}

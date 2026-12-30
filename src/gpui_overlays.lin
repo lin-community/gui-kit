@@ -1,0 +1,469 @@
+//! Layered GPUI overlays built on `gui@0.3.0` (`Scene.PushLayer`/`PopLayer`,
+//! backdrop scrim, `ShadowMd`/`ShadowLg`): `Modal`/`Sheet`, `Popover`, and `ContextMenu`.
+
+import gui
+
+/// Standard z-index layers for desktop overlays.
+pub const Z_LAYER_POPOVER: I64 = 10
+pub const Z_LAYER_MENU: I64 = 15
+pub const Z_LAYER_MODAL: I64 = 20
+pub const Z_LAYER_TOAST: I64 = 25
+pub const Z_LAYER_TOOLTIP: I64 = 30
+
+// --- 1. Modal / Sheet (centered dialog or macOS top sheet, 12px radius, ShadowLg) ---
+
+pub enum ModalPlacement {
+	Center
+	TopSheet
+}
+
+/// macOS modal dialog or top-attached sheet with backdrop scrim, 12px corner radius,
+/// `ShadowLg`, and header/body/footer slots.
+pub struct Modal {
+	pub id: String = "modal"
+	pub open: Bool = false
+	pub placement: ModalPlacement = .Center
+	pub width: F64 = 420.0
+	pub height: F64 = 220.0
+	pub title: String = ""
+	pub bodyText: String = ""
+	pub primaryLabel: String = "OK"
+	pub secondaryLabel: String = "Cancel"
+	pub onConfirm: ?(() -> Unit) = .None
+	pub onCancel: ?(() -> Unit) = .None
+}
+
+def Modal {
+	pub fun New(title: String, bodyText: String) -> Modal {
+		Modal{ open: true; title: title; bodyText: bodyText }
+	}
+
+	pub fun Sheet(title: String, bodyText: String) -> Modal {
+		Modal{
+			open: true
+			placement: .TopSheet
+			title: title
+			bodyText: bodyText
+		}
+	}
+
+	pub fun WithSize(self, width: F64, height: F64) -> Modal {
+		var m = self
+		m.width = MaxKitF64(220.0, width)
+		m.height = MaxKitF64(120.0, height)
+		m
+	}
+
+	pub fun WithOpen(self, open: Bool) -> Modal {
+		var m = self
+		m.open = open
+		m
+	}
+
+	pub fun ComputeCardRect(self, viewport: gui.Rect) -> gui.Rect {
+		let w = MinKitF64(self.width, MaxKitF64(120.0, viewport.width - 32.0))
+		let h = MinKitF64(self.height, MaxKitF64(100.0, viewport.height - 32.0))
+		let x = viewport.x + MaxKitF64(0.0, (viewport.width - w) * 0.5)
+		let y = match self.placement {
+			.Center => viewport.y + MaxKitF64(0.0, (viewport.height - h) * 0.5)
+			.TopSheet => viewport.y + 40.0
+		}
+		gui.Rect.New(x, y, w, h)
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		if !self.open {
+			return gui.Div.New().Id(self.id + ":closed").W(0.0).H(0.0)
+		}
+		let d = theme.design
+		let radii = match self.placement {
+			.Center => gui.Corners.All(d.radii.lg)
+			.TopSheet => gui.Corners.Bottom(d.radii.lg)
+		}
+		var cancelBtn = Button.Secondary(self.id + ":cancel", self.secondaryLabel)
+		match self.onCancel {
+			.Some(cb) => cancelBtn = cancelBtn.OnClick(cb)
+			.None => {}
+		}
+		var okBtn = Button.Primary(self.id + ":confirm", self.primaryLabel)
+		match self.onConfirm {
+			.Some(cb) => okBtn = okBtn.OnClick(cb)
+			.None => {}
+		}
+		let header = gui.Div
+			.New()
+			.WFull()
+			.Px(16.0)
+			.Py(12.0)
+			.BorderB(1.0, d.hairline)
+			.Text(self.title)
+			.TextSize(d.typography.title)
+			.TextColor(d.textPrimary)
+		let body = gui.Div
+			.New()
+			.FlexGrow(1.0)
+			.WFull()
+			.Px(16.0)
+			.Py(12.0)
+			.Text(self.bodyText)
+			.TextSize(d.typography.body)
+			.TextColor(d.textSecondary)
+		let footer = DivBorderTop(
+			gui.Div
+				.New()
+				.FlexRow()
+				.ItemsCenter()
+				.JustifyEnd()
+				.Gap(8.0)
+				.WFull()
+				.Px(16.0)
+				.Py(10.0)
+				.Child(cancelBtn.Render(theme))
+				.Child(okBtn.Render(theme)),
+			1.0,
+			d.hairline,
+		)
+		let card = gui.Div
+			.New()
+			.Id(self.id + ":card")
+			.FlexCol()
+			.JustifyBetween()
+			.W(self.width)
+			.H(self.height)
+			.Bg(d.surfaceElevated)
+			.RoundedCorners(radii)
+			.Border(1.0, d.borderStrong)
+			.Shadow(d.shadowLg)
+			.ZLayer(Z_LAYER_MODAL)
+			.Child(header)
+			.Child(body)
+			.Child(footer)
+		gui.Div
+			.New()
+			.Id(self.id)
+			.FlexCol()
+			.ItemsCenter()
+			.JustifyCenter()
+			.WFull()
+			.HFull()
+			.Bg(d.surfaceOverlay)
+			.ZLayer(Z_LAYER_MODAL)
+			.Child(card)
+	}
+
+	/// Paints the modal/sheet on `Z_LAYER_MODAL` with backdrop scrim and `ShadowLg`.
+	pub fun Paint(
+		self,
+		viewport: gui.Rect,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+	) -> gui.Rect {
+		if !self.open || viewport.IsEmpty() {
+			return gui.Rect.Zero()
+		}
+		let d = theme.design
+		let card = self.ComputeCardRect(viewport)
+		let radii = match self.placement {
+			.Center => gui.Corners.All(d.radii.lg)
+			.TopSheet => gui.Corners.Bottom(d.radii.lg)
+		}
+		scene.PushLayer(Z_LAYER_MODAL)
+		scene.InsertQuad(gui.SceneQuad{ bounds: viewport; background: d.surfaceOverlay })
+		scene.PaintShadow(card, radii, d.shadowLg)
+		scene.PaintQuad(card, d.surfaceElevated, radii, d.borderStrong, gui.Edges.All(1.0))
+		let hdrH = 42.0
+		scene.PaintQuad(
+			gui.Rect.New(card.x, card.y + hdrH, card.width, 1.0),
+			d.hairline,
+			gui.Corners.Zero(),
+			gui.Color.Transparent(),
+			gui.Edges.Zero(),
+		)
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(card.x + 16.0, card.y + 12.0),
+			self.title,
+			gui.TextRunStyle{ fontPx: d.typography.title; color: d.textPrimary },
+		)
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(card.x + 16.0, card.y + hdrH + 14.0),
+			self.bodyText,
+			gui.TextRunStyle{
+				fontPx: d.typography.body
+				color: d.textSecondary
+				wrapWidthPx: MaxKitF64(40.0, card.width - 32.0)
+			},
+		)
+		let btnW = 76.0
+		let btnH = 28.0
+		let okRect = gui.Rect.New(card.Right() - btnW - 14.0, card.Bottom() - btnH - 12.0, btnW, btnH)
+		scene.PaintShadow(okRect, gui.Corners.All(d.radii.sm), d.shadowSm)
+		scene.PaintQuad(okRect, d.accent, gui.Corners.All(d.radii.sm), gui.Color.Transparent(), gui.Edges.Zero())
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(okRect.x + 12.0, okRect.y + 6.0),
+			self.primaryLabel,
+			gui.TextRunStyle{
+				fontPx: d.typography.body
+				color: d.textOnAccent
+				align: .Center
+				wrapWidthPx: btnW - 24.0
+			},
+		)
+		scene.PopLayer()
+		card
+	}
+}
+
+// --- 2. Popover ---
+
+pub enum PopoverPlacement {
+	Bottom
+	Top
+	Left
+	Right
+}
+
+/// Anchored floating popover panel painted on `Z_LAYER_POPOVER` with `ShadowMd`.
+pub struct Popover {
+	pub id: String = "popover"
+	pub open: Bool = true
+	pub placement: PopoverPlacement = .Bottom
+	pub width: F64 = 240.0
+	pub height: F64 = 120.0
+	pub title: String = ""
+	pub content: String = ""
+}
+
+def Popover {
+	pub fun New(title: String, content: String) -> Popover {
+		Popover{ title: title; content: content }
+	}
+
+	pub fun ComputeRect(self, anchor: gui.Rect, viewport: gui.Rect) -> gui.Rect {
+		let gap = 6.0
+		var x = anchor.x
+		var y = anchor.Bottom() + gap
+		match self.placement {
+			.Bottom => {
+				x = anchor.x
+				y = anchor.Bottom() + gap
+			}
+			.Top => {
+				x = anchor.x
+				y = anchor.y - self.height - gap
+			}
+			.Right => {
+				x = anchor.Right() + gap
+				y = anchor.y
+			}
+			.Left => {
+				x = anchor.x - self.width - gap
+				y = anchor.y
+			}
+		}
+		x = ClampKitF64(x, viewport.x + 4.0, MaxKitF64(viewport.x + 4.0, viewport.Right() - self.width - 4.0))
+		y = ClampKitF64(y, viewport.y + 4.0, MaxKitF64(viewport.y + 4.0, viewport.Bottom() - self.height - 4.0))
+		gui.Rect.New(x, y, self.width, self.height)
+	}
+
+	pub fun Paint(
+		self,
+		anchor: gui.Rect,
+		viewport: gui.Rect,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+	) -> gui.Rect {
+		if !self.open || viewport.IsEmpty() {
+			return gui.Rect.Zero()
+		}
+		let d = theme.design
+		let r = self.ComputeRect(anchor, viewport)
+		scene.PushLayer(Z_LAYER_POPOVER)
+		scene.PaintShadow(r, gui.Corners.All(d.radii.md), d.shadowMd)
+		scene.PaintQuad(r, d.popoverBg, gui.Corners.All(d.radii.md), d.borderStrong, gui.Edges.All(1.0))
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(r.x + 12.0, r.y + 10.0),
+			self.title,
+			gui.TextRunStyle{ fontPx: d.typography.body; color: d.textPrimary },
+		)
+		_ = textSys.PaintTextToScene(var scene, gui.Vec2.New(r.x + 12.0, r.y + 32.0), self.content, gui.TextRunStyle{
+			fontPx: d.typography.sm
+			color: d.textSecondary
+			wrapWidthPx: MaxKitF64(24.0, r.width - 24.0)
+		})
+		scene.PopLayer()
+		r
+	}
+}
+
+// --- 3. ContextMenu (label, right-aligned shortcut e.g. Cmd+O, separator, disabled, submenu >) ---
+
+pub struct ContextMenuItem {
+	pub id: String
+	pub label: String
+	pub shortcut: String = ""
+	pub disabled: Bool = false
+	pub separator: Bool = false
+	pub hasSubmenu: Bool = false
+}
+
+def ContextMenuItem {
+	pub fun Action(id: String, label: String, shortcut: String) -> ContextMenuItem {
+		ContextMenuItem{ id: id; label: label; shortcut: shortcut }
+	}
+
+	pub fun Submenu(id: String, label: String) -> ContextMenuItem {
+		ContextMenuItem{ id: id; label: label; hasSubmenu: true }
+	}
+
+	pub fun Separator() -> ContextMenuItem {
+		ContextMenuItem{ id: "---"; label: ""; separator: true }
+	}
+
+	pub fun WithDisabled(self, disabled: Bool) -> ContextMenuItem {
+		var it = self
+		it.disabled = disabled
+		it
+	}
+}
+
+/// macOS context menu on `Z_LAYER_MENU` with `#007AFF` white-text hover highlight,
+/// right-aligned keyboard shortcuts (`Cmd+O`), disabled items, separators, and submenu `>`.
+pub struct ContextMenu {
+	pub id: String = "context-menu"
+	pub items: List[ContextMenuItem] = []
+	pub hoveredIndex: I64 = -1
+	pub open: Bool = true
+	pub width: F64 = 210.0
+	pub rowHeight: F64 = 26.0
+}
+
+def ContextMenu {
+	pub fun New(items: List[ContextMenuItem]) -> ContextMenu {
+		ContextMenu{ items: items }
+	}
+
+	pub fun WithHovered(self, idx: I64) -> ContextMenu {
+		var m = self
+		m.hoveredIndex = idx
+		m
+	}
+
+	pub fun HoverNext(var self) {
+		let n = self.items.Len()
+		if n == 0 {
+			return
+		}
+		var step = 0
+		var idx = self.hoveredIndex
+		for step < n {
+			idx = (idx + 1) % n
+			if !self.items[idx].separator && !self.items[idx].disabled {
+				self.hoveredIndex = idx
+				return
+			}
+			step += 1
+		}
+	}
+
+	pub fun ComputeHeight(self) -> F64 {
+		var h = 10.0
+		var i = 0
+		for i < self.items.Len() {
+			h += if self.items[i].separator {
+				9.0
+			} else {
+				self.rowHeight
+			}
+			i += 1
+		}
+		h
+	}
+
+	pub fun Paint(
+		self,
+		origin: gui.Vec2,
+		viewport: gui.Rect,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+	) -> gui.Rect {
+		if !self.open || self.items.Len() == 0 {
+			return gui.Rect.Zero()
+		}
+		let d = theme.design
+		let totalH = self.ComputeHeight()
+		let x = ClampKitF64(
+			origin.x,
+			viewport.x + 4.0,
+			MaxKitF64(viewport.x + 4.0, viewport.Right() - self.width - 4.0),
+		)
+		let y = ClampKitF64(origin.y, viewport.y + 4.0, MaxKitF64(viewport.y + 4.0, viewport.Bottom() - totalH - 4.0))
+		let menuRect = gui.Rect.New(x, y, self.width, totalH)
+
+		scene.PushLayer(Z_LAYER_MENU)
+		scene.PaintShadow(menuRect, gui.Corners.All(d.radii.md), d.shadowMd)
+		scene.PaintQuad(menuRect, d.popoverBg, gui.Corners.All(d.radii.md), d.borderStrong, gui.Edges.All(1.0))
+
+		var cy = menuRect.y + 5.0
+		var i = 0
+		for i < self.items.Len() {
+			let it = self.items[i]
+			if it.separator {
+				scene.InsertQuad(gui.SceneQuad{
+					bounds: gui.Rect.New(menuRect.x + 8.0, cy + 4.0, menuRect.width - 16.0, 1.0)
+					background: d.hairline
+				})
+				cy += 9.0
+				i += 1
+				continue
+			}
+			let hovered = i == self.hoveredIndex && !it.disabled
+			let rowRect = gui.Rect.New(menuRect.x + 5.0, cy, menuRect.width - 10.0, self.rowHeight)
+			if hovered {
+				scene.InsertQuad(gui.SceneQuad{
+					bounds: rowRect
+					background: d.selectionFocused
+					cornerRadii: gui.Corners.All(d.radii.xs)
+				})
+			}
+			let fg = if it.disabled {
+				d.textDisabled
+			} else if hovered {
+				d.selectionFocusedText
+			} else {
+				d.textPrimary
+			}
+			let shortcutFg = if hovered {
+				d.selectionFocusedText.WithAlpha(210u8)
+			} else {
+				d.textTertiary
+			}
+			let ty = rowRect.y + MaxKitF64(0.0, (rowRect.height - d.typography.body * 1.35) * 0.5)
+			_ = textSys.PaintTextToScene(
+				var scene,
+				gui.Vec2.New(rowRect.x + 8.0, ty),
+				it.label,
+				gui.TextRunStyle{ fontPx: d.typography.body; color: fg },
+			)
+			let rightTag = if it.hasSubmenu { ">" } else { it.shortcut }
+			if rightTag.Len() > 0 {
+				_ = textSys.PaintTextToScene(var scene, gui.Vec2.New(rowRect.x + 8.0, ty), rightTag, gui.TextRunStyle{
+					fontPx: d.typography.sm
+					color: shortcutFg
+					align: .Right
+					wrapWidthPx: MaxKitF64(16.0, rowRect.width - 16.0)
+				})
+			}
+			cy += self.rowHeight
+			i += 1
+		}
+		scene.PopLayer()
+		menuRect
+	}
+}

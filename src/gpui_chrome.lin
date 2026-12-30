@@ -1,0 +1,449 @@
+//! GPUI-Component window & chrome bars built on `gui@0.3.0`:
+//! `TitleBar` (macOS 3 traffic lights + title + toolbar slot), `Toolbar`, `ToolbarButton`, and `Sidebar`.
+
+import gui
+
+// --- 1. TitleBar (macOS 3 traffic lights + title + toolbar slot) ---
+
+/// macOS-style window title bar with 3 traffic lights (`#FF5F57`/`#FEBC2E`/`#28C840`),
+/// title, optional subtitle, integrated right toolbar slot, and 1px hairline bottom border.
+pub struct TitleBar {
+	pub id: String = "titlebar"
+	pub title: String = ""
+	pub subtitle: String = ""
+	pub showTrafficLights: Bool = true
+	pub height: F64 = 40.0
+	pub toolbarItems: List[gui.Div] = []
+	pub onClose: ?(() -> Unit) = .None
+	pub onMinimize: ?(() -> Unit) = .None
+	pub onZoom: ?(() -> Unit) = .None
+}
+
+def TitleBar {
+	pub fun New(title: String) -> TitleBar {
+		TitleBar{ title: title }
+	}
+
+	pub fun WithSubtitle(self, subtitle: String) -> TitleBar {
+		var tb = self
+		tb.subtitle = subtitle
+		tb
+	}
+
+	pub fun WithTrafficLights(self, show: Bool) -> TitleBar {
+		var tb = self
+		tb.showTrafficLights = show
+		tb
+	}
+
+	pub fun WithHeight(self, px: F64) -> TitleBar {
+		var tb = self
+		tb.height = MaxKitF64(28.0, px)
+		tb
+	}
+
+	pub fun AddToolbarItem(self, item: gui.Div) -> TitleBar {
+		var tb = self
+		let next = List[gui.Div].WithCapacity(self.toolbarItems.Len() + 1)
+		if self.toolbarItems.Len() > 0 {
+			next.AppendSlice(self.toolbarItems.AsSlice())
+		}
+		next.Push(item)
+		tb.toolbarItems = next
+		tb
+	}
+
+	fun TrafficDot(id: String, color: gui.Color, cb: ?(() -> Unit)) -> gui.Div {
+		var dot = gui.Div.New().Id(id).W(12.0).H(12.0).Rounded(6.0).Bg(color)
+		match cb {
+			.Some(fn) => dot = dot.OnClick(fn)
+			.None => {}
+		}
+		dot
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		var left = gui.Div.New().Id(self.id + ":left").FlexRow().ItemsCenter().Gap(8.0)
+		if self.showTrafficLights {
+			left = left.Child(TitleBar.TrafficDot(self.id + ":close", theme.TrafficCloseColor(), self.onClose))
+				.Child(TitleBar.TrafficDot(self.id + ":minimize", theme.TrafficMinimizeColor(), self.onMinimize))
+				.Child(TitleBar.TrafficDot(self.id + ":zoom", theme.TrafficZoomColor(), self.onZoom))
+		}
+		var titleCluster = gui.Div
+			.New()
+			.Id(self.id + ":title-cluster")
+			.FlexRow()
+			.ItemsCenter()
+			.Gap(8.0)
+		if self.title.Len() > 0 {
+			titleCluster = titleCluster.Child(gui.Div
+				.New()
+				.Id(self.id + ":title")
+				.Text(self.title)
+				.TextSize(d.typography.title)
+				.TextColor(d.textPrimary))
+		}
+		if self.subtitle.Len() > 0 {
+			titleCluster = titleCluster.Child(gui.Div
+				.New()
+				.Id(self.id + ":subtitle")
+				.Text(self.subtitle)
+				.TextSize(d.typography.sm)
+				.TextColor(d.textSecondary))
+		}
+		var right = gui.Div.New().Id(self.id + ":actions").FlexRow().ItemsCenter().Gap(6.0)
+		if self.toolbarItems.Len() > 0 {
+			right = right.Children(self.toolbarItems)
+		}
+		gui.Div
+			.New()
+			.Id(self.id)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyBetween()
+			.WFull()
+			.H(self.height)
+			.Px(12.0)
+			.Bg(d.toolbarBg)
+			.BorderB(1.0, d.hairline)
+			.Child(left.Child(titleCluster))
+			.Child(right)
+	}
+}
+
+// --- 2. Toolbar & ToolbarButton ---
+
+/// Compact macOS toolbar action button.
+pub struct ToolbarButton {
+	pub id: String
+	pub label: String
+	pub iconText: String = ""
+	pub active: Bool = false
+	pub disabled: Bool = false
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def ToolbarButton {
+	pub fun New(id: String, label: String) -> ToolbarButton {
+		ToolbarButton{ id: id; label: label }
+	}
+
+	pub fun WithIcon(self, iconText: String) -> ToolbarButton {
+		var b = self
+		b.iconText = iconText
+		b
+	}
+
+	pub fun WithActive(self, active: Bool) -> ToolbarButton {
+		var b = self
+		b.active = active
+		b
+	}
+
+	pub fun WithDisabled(self, disabled: Bool) -> ToolbarButton {
+		var b = self
+		b.disabled = disabled
+		b
+	}
+
+	pub fun OnClick(self, cb: () -> Unit) -> ToolbarButton {
+		var b = self
+		b.onClick = .Some(cb)
+		b
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let text = if self.iconText.Len() > 0 && self.label.Len() > 0 {
+			self.iconText + " " + self.label
+		} else if self.iconText.Len() > 0 {
+			self.iconText
+		} else {
+			self.label
+		}
+		let bg = if !self.disabled && self.active {
+			d.accentSubtle
+		} else {
+			gui.Color.Transparent()
+		}
+		let fg = if self.disabled {
+			d.textDisabled
+		} else if self.active {
+			d.accent
+		} else {
+			d.textPrimary
+		}
+		var el = gui.Div
+			.New()
+			.Id(self.id)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyCenter()
+			.H(26.0)
+			.Px(8.0)
+			.Rounded(d.radii.sm)
+			.Bg(bg)
+			.Text(text)
+			.TextSize(d.typography.sm)
+			.TextColor(fg)
+		if !self.disabled {
+			el = el.HoverBg(d.controlHover).ActiveBg(d.controlActive).Focusable("Toolbar")
+			match self.onClick {
+				.Some(cb) => el = el.OnClick(cb)
+				.None => {}
+			}
+		}
+		el
+	}
+}
+
+/// Horizontal macOS toolbar container with left and right slots.
+pub struct Toolbar {
+	pub id: String = "toolbar"
+	pub height: F64 = 38.0
+	pub leftItems: List[gui.Div] = []
+	pub rightItems: List[gui.Div] = []
+}
+
+def Toolbar {
+	pub fun New() -> Toolbar {
+		Toolbar{}
+	}
+
+	pub fun AddLeft(self, item: gui.Div) -> Toolbar {
+		var t = self
+		let next = List[gui.Div].WithCapacity(self.leftItems.Len() + 1)
+		if self.leftItems.Len() > 0 {
+			next.AppendSlice(self.leftItems.AsSlice())
+		}
+		next.Push(item)
+		t.leftItems = next
+		t
+	}
+
+	pub fun AddRight(self, item: gui.Div) -> Toolbar {
+		var t = self
+		let next = List[gui.Div].WithCapacity(self.rightItems.Len() + 1)
+		if self.rightItems.Len() > 0 {
+			next.AppendSlice(self.rightItems.AsSlice())
+		}
+		next.Push(item)
+		t.rightItems = next
+		t
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let left = gui.Div
+			.New()
+			.Id(self.id + ":left")
+			.FlexRow()
+			.ItemsCenter()
+			.Gap(6.0)
+			.Children(self.leftItems)
+		let right = gui.Div
+			.New()
+			.Id(self.id + ":right")
+			.FlexRow()
+			.ItemsCenter()
+			.Gap(6.0)
+			.Children(self.rightItems)
+		gui.Div
+			.New()
+			.Id(self.id)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyBetween()
+			.WFull()
+			.H(self.height)
+			.Px(10.0)
+			.Bg(d.toolbarBg)
+			.BorderB(1.0, d.hairline)
+			.Child(left)
+			.Child(right)
+	}
+}
+
+// --- 3. Sidebar (macOS grouped sections, rounded-6px active pill, count badges) ---
+
+/// Single selectable navigation item inside a `SidebarSection`.
+pub struct SidebarItem {
+	pub id: String
+	pub label: String
+	pub iconText: String = ""
+	pub countBadge: I64 = -1
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def SidebarItem {
+	pub fun New(id: String, label: String) -> SidebarItem {
+		SidebarItem{ id: id; label: label }
+	}
+
+	pub fun WithBadge(self, count: I64) -> SidebarItem {
+		var it = self
+		it.countBadge = count
+		it
+	}
+
+	pub fun WithIcon(self, iconText: String) -> SidebarItem {
+		var it = self
+		it.iconText = iconText
+		it
+	}
+
+	pub fun OnClick(self, cb: () -> Unit) -> SidebarItem {
+		var it = self
+		it.onClick = .Some(cb)
+		it
+	}
+}
+
+/// Named group of navigation items in a macOS `Sidebar`.
+pub struct SidebarSection {
+	pub title: String
+	pub items: List[SidebarItem] = []
+}
+
+def SidebarSection {
+	pub fun New(title: String, items: List[SidebarItem]) -> SidebarSection {
+		SidebarSection{ title: title; items: items }
+	}
+}
+
+/// macOS translucent-tint sidebar (`#F5F5F7` light / `#252527` dark) with grouped sections,
+/// rounded-6px active pill highlight, and optional count badges.
+pub struct Sidebar {
+	pub id: String = "sidebar"
+	pub width: F64 = 220.0
+	pub sections: List[SidebarSection] = []
+	pub selectedId: String = ""
+	pub focused: Bool = true
+}
+
+def Sidebar {
+	pub fun New(width: F64) -> Sidebar {
+		Sidebar{ width: MaxKitF64(140.0, width) }
+	}
+
+	pub fun AddSection(self, section: SidebarSection) -> Sidebar {
+		var sb = self
+		let next = List[SidebarSection].WithCapacity(self.sections.Len() + 1)
+		if self.sections.Len() > 0 {
+			next.AppendSlice(self.sections.AsSlice())
+		}
+		next.Push(section)
+		sb.sections = next
+		sb
+	}
+
+	pub fun WithSelected(self, id: String) -> Sidebar {
+		var sb = self
+		sb.selectedId = id
+		sb
+	}
+
+	pub fun WithFocused(self, focused: Bool) -> Sidebar {
+		var sb = self
+		sb.focused = focused
+		sb
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		var col = DivBorderRight(
+			gui.Div
+				.New()
+				.Id(self.id)
+				.FlexCol()
+				.W(self.width)
+				.HFull()
+				.Padding(8.0)
+				.Gap(10.0)
+				.Bg(d.sidebarBg)
+				.Clip(),
+			1.0,
+			d.hairline,
+		)
+		var si = 0
+		for si < self.sections.Len() {
+			let sec = self.sections[si]
+			var secDiv = gui.Div.New().FlexCol().WFull().Gap(2.0)
+			if sec.title.Len() > 0 {
+				secDiv = secDiv.Child(gui.Div
+					.New()
+					.WFull()
+					.Px(8.0)
+					.Py(3.0)
+					.Text(sec.title)
+					.TextSize(d.typography.sm)
+					.TextColor(d.textTertiary))
+			}
+			var ii = 0
+			for ii < sec.items.Len() {
+				let it = sec.items[ii]
+				let selected = it.id == self.selectedId
+				let rowBg = if selected {
+					if self.focused {
+						d.selectionFocused
+					} else {
+						d.selectionUnfocused
+					}
+				} else {
+					gui.Color.Transparent()
+				}
+				let rowFg = theme.RowFg(selected, self.focused)
+				let lbl = if it.iconText.Len() > 0 {
+					it.iconText + " " + it.label
+				} else {
+					it.label
+				}
+				var row = gui.Div
+					.New()
+					.Id(self.id + ":item:" + it.id)
+					.FlexRow()
+					.ItemsCenter()
+					.JustifyBetween()
+					.WFull()
+					.H(28.0)
+					.Px(8.0)
+					.Rounded(d.radii.sm)
+					.Bg(rowBg)
+					.HoverBg(if selected { rowBg } else { d.controlHover })
+					.Focusable("Sidebar")
+					.Child(gui.Div.New().Text(lbl).TextSize(d.typography.body).TextColor(rowFg))
+				if it.countBadge >= 0 {
+					let badgeBg = if selected && self.focused {
+						d.textOnAccent.WithAlpha(48u8)
+					} else {
+						d.controlBg
+					}
+					let badgeFg = if selected && self.focused {
+						d.textOnAccent
+					} else {
+						d.textSecondary
+					}
+					row = row.Child(gui.Div
+						.New()
+						.Px(6.0)
+						.Py(1.0)
+						.Rounded(8.0)
+						.Bg(badgeBg)
+						.Text(it.countBadge.ToString())
+						.TextSize(d.typography.sm)
+						.TextColor(badgeFg))
+				}
+				match it.onClick {
+					.Some(cb) => row = row.OnClick(cb)
+					.None => {}
+				}
+				secDiv = secDiv.Child(row)
+				ii += 1
+			}
+			col = col.Child(secDiv)
+			si += 1
+		}
+		col
+	}
+}

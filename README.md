@@ -2,50 +2,41 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Pure-Lin zero-dependency native desktop composite UI widget library with the cross-layer **`UiSurface` DIP trait**, Lin Cyan Editorial dual themes, and a deterministic headless `SoftwareSurface` RGBA8888 rasterizer. 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+Pure-Lin GPUI-Component desktop widget library powered by **`lin-community/gui@0.3.0`** with **macOS Native Crisp** as the default theme (`KitTheme.Default() == KitTheme.MacOsLight()`), alongside full backwards-compatible **`UiSurface` DIP trait** and deterministic headless `SoftwareSurface` RGBA8888 rasterizer (`0 breaking` from `0.1.2`). 100% pure safe Lin (`[pure]`, zero `unsafe`, zero FFI, `wasm32-wasi` 0 warnings).
 
 ## Requirements
 
-- Lin `>= 0.22.0`
+- Lin `>= 0.22.0-rc.1` (verified on `0.22.0-rc.2`)
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/gui-kit" = "0.1.2"
+"lin-community/gui-kit" = "0.2.0"
 ```
 
 ## Features
 
-- **`UiSurface` DIP Trait & `SoftwareSurface` (`src/surface.lin`)**:
-  - `trait UiSurface`: `Width`, `Height`, `Clear`, `PushClip`, `PopClip`, `FillRect`, `StrokeRect`, `DrawLine`, `DrawText`, `BlitRgba` — intended to be implemented upward by L4 `window`/`wgpu` or `wasm32-none` Canvas2D adapters.
-  - Reusable `DrawCmdBuffer` batching (`Reset()` retains capacity across frames).
-  - Deterministic headless `SoftwareSurface` with bounded dimensions (`MAX_SURFACE_DIM = 8192`, `MAX_SURFACE_PIXELS = 16777216`), clip stack cap (`MAX_CLIP_DEPTH = 64`), overflow-safe coordinate clamping, exact integer alpha blending (`BlendOver`), built-in `.rodata` 5×7 printable ASCII bitmap font, opaque glyph & row fill fast paths, and `FramebufferHash64()` (FNV-1a).
-- **Theme Tokens (`src/theme.lin`)**:
-  - Target-independent RGBA8888 `Color` helpers (`Rgba`, `Rgb`, `BlendOver`, etc.).
-  - Lin Cyan Editorial **Dark / Light** theme tokens unified with `loom-ui` (`#22d3ee` dark / `#0891b2` light).
-- **Layout & Input State (`src/layout.lin`)**:
-  - `LayoutHStack`, `LayoutVStack`, `LayoutGrid`, `Edges`, `FlexItem`.
-  - Unified `InputEvent` and `UiState` (hover/active/focused state, `Tab`/`Shift+Tab` focus ring traversal, scroll clamping, dirty-rect union).
-- **16 Composite Desktop Widget Classes**:
-  - **Basic (`src/widgets_basic.lin`)**: `Button`, `ToggleSwitch`, `Checkbox`, `RadioGroup`, `TextInput` (bounded `MAX_INPUT_LEN = 4096`, cursor/selection/password mask), `TextArea` (viewport-clipped with line numbers), `Select`, `Slider`, `ProgressBar`, `Badge`, `Label`.
-  - **Layout & Overlays (`src/widgets_layout.lin`)**: `Tabs` (closable), `SplitPane` (min-size clamping), `DockPanel` (collapsible regions), `MenuBar`, `ContextMenu`, `ToolBar`, `StatusBar`, `Modal`/`Dialog`, bounded `ToastQueue` (`MAX_TOASTS = 16`, TTL eviction).
-  - **Data & Media (`src/widgets_data.lin`)**: `VirtualList` (`O(visible)` windowing for 100k+ rows), `DataTable` (windowed, sortable columns, row selection, empty state), `TreeView` (hard depth cap `HARD_TREE_MAX_DEPTH = 64`), `CanvasViewport` (`BlitRgba`), `TimelineScrubber` (multi-track playhead & zoom clamp).
-- **Font Provider & Platform DIP Layer (`src/font_provider.lin`, `src/platform.lin`)**:
-  - `trait FontProvider` & `trait GlyphRasterizer` with built-in `BitmapFont5x7` fallback, strict `DecodeUtf8At` (ASCII / CJK / emoji / invalid byte safe), anti-aliased alpha coverage rendering (`DrawTextWithFont` via `SoftwareSurface.BlendGlyphPixel`), `MeasureTextWithFont`, `WrapTextWithFont`, and OOM glyph caps (`MAX_GLYPH_DIM = 512`, `MAX_GLYPH_PIXELS = 262144`).
-  - `ImeCompositionState` (UTF-8-boundary-aligned preedit text, cursor/selection, `Commit`/`Cancel`/`ApplyToInput`, `MAX_IME_PREEDIT_BYTES = 1024`).
-  - `trait ClipboardBackend` (`MemoryClipboard`), `trait WindowBackend` (`MockWindowBackend` with event queue, resize/DPI clamping, focus & cursor shapes), and `trait SurfacePresenter` (`MockSurfacePresenter` with dirty-rect partial commit clamping & FNV-1a hash tracking).
+- **macOS Native Crisp Default Theme (`src/gpui_theme.lin`, `src/theme.lin`)**:
+  - `KitTheme` wraps `gui.DesignTheme` with `KitTheme.Default()` returning **`MacOsLight()`** (`#F5F5F7` sidebar, `#FFFFFF` canvas, `#007AFF` accent), plus `MacOsDark()`, `AcornForest(dark)`, `LinCyan(dark)`, `EveronObsidian()`, `WithAccent(c)`, traffic-light helpers, and semantic card/button/row/pill helpers.
+  - Legacy `ThemeTokens` retains `DefaultThemeTokens(mode)` untouched and adds `MacOsThemeTokens(mode)`.
+- **24 GPUI-Component Desktop Widgets (`gui@0.3.0` `Div` / `Scene` / `UniformList` / `FocusTree` / `TextSystem`)**:
+  - **Window & Navigation Chrome (`src/gpui_chrome.lin`, `src/gpui_nav.lin`)**: `TitleBar` (macOS `#FF5F57`/`#FEBC2E`/`#28C840` traffic lights + title + toolbar slot), `Toolbar` & `ToolbarButton`, `Sidebar` (grouped sections, rounded-6px active pill, count badges), `SplitPane` (resizable clamped ratio + hairline divider), `Breadcrumb`, `Tabs` (Pill / Underline), `StatusBar`.
+  - **Form & Interactive Controls (`src/gpui_controls.lin`, `src/gpui_inputs.lin`)**: `Button` (`Primary`/`Secondary`/`Ghost`/`Danger`, `Sm`/`Md`/`Lg`, disabled/loading), `SegmentedControl`, `TextInput` (SingleLine / Search / Password + selection highlight + caret + `ImeCompositionState` wavy/solid `SceneUnderline`), `Checkbox`, `Switch`, `Slider`, `Badge`, `ProgressBar` (percentage + throughput/ETA + cancel).
+  - **High-Density Data & Inspector (`src/gpui_data.lin`, `src/gpui_inspector.lin`)**: `VirtualTable` (built directly on `gui.UniformListState`, sortable `^`/`v`, focused `#007AFF` vs unfocused `#E5E5EA` selection, multi-select checkboxes, **`O(visible)` on 100,000 rows in `126.9 us`**), `TreeView` (depth-capped with keyboard nav), `QuickPreviewDrawer` (metadata pills, text/code + `ScenePolychromeSprite`), `BlockHealthGrid` (Reed-Solomon `Healthy`/`Corrupted`/`Healed`/`Parity`/`Missing` heatmap).
+  - **Layered Overlays & Feedback (`src/gpui_overlays.lin`, `src/gpui_feedback.lin`)**: `Modal` / `Modal.Sheet` (`Z_LAYER_MODAL`, 12px radius, backdrop scrim, `ShadowLg`), `Popover`, `ContextMenu` (right-aligned shortcuts e.g. `Cmd+O`, separators, disabled, submenu `>`, `#007AFF` hover pill), `Tooltip`, `Toast` (`Info`/`Success`/`Warning`/`Error`), `EmptyState`, `DropZone` (dashed border + active drag highlight).
+- **100% Backwards-Compatible `UiSurface` DIP Layer & Platform Traits**:
+  - `src/surface_rect.lin`, `src/surface_cmd.lin`, `src/surface_software.lin`, `src/surface_blit.lin`: `Rect`, `UiSurface`, `DrawCmdBuffer`, deterministic `SoftwareSurface` with SIMD blit.
+  - `src/widgets_basic.lin`, `src/widgets_text.lin`, `src/widgets_layout.lin`, `src/widgets_data.lin`, `src/layout.lin`, `src/font_provider.lin`, `src/platform.lin`: all `v0.1.2` widgets, `ImeCompositionState`, `ClipboardBackend`, `WindowBackend`, and `SurfacePresenter` preserved with `0 breaking`.
 
 ## Benchmarks
 
-Measured with `lin bench . --opt speed --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.1`, 100% pure safe Lin, **`0 unsafe`**, **all 4 benchmarks `0 B / 0 allocs/op`**):
+Measured with `lin bench . --opt speed --filter BenchGpuiKit --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.2`, 100% pure safe Lin, **`0 unsafe`**):
 
-| Benchmark | Baseline (`0.1.1`) | Optimized (`0.1.2`) | Speedup | Throughput | B/op | allocs/op |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `BenchVirtualList100kRender` | `417.1 us` | **`131.8 us`** | **`3.16×`** | - | `0 B` | `0` |
-| `BenchSoftwareRaster720pDashboard` | `983.9 us` | **`505.3 us`** | **`1.95×`** | **`6.80 GB/s`** | `0 B` | `0` |
-| `BenchBlitRgba720pFrame` | `1.0 ms` | **`592.9 us`** | **`1.69×`** | **`5.79 GB/s`** | `0 B` | `0` |
-| `BenchLayout1000Nodes` | `16.4 us` | **`11.4 us`** | **`1.44×`** | - | `0 B` | `0` |
+| Benchmark | Median | Mean | B/op | allocs/op |
+| :--- | ---: | ---: | ---: | ---: |
+| `BenchGpuiKitVirtualTable100k` | **`126.9 us`** | `128.8 us` | `19.3 KB` | `443` |
+| `BenchGpuiKitCompositeFrame` | **`193.0 us`** | `193.7 us` | `79.1 KB` | `929` |
 
 ## License
 

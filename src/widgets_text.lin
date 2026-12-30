@@ -1,0 +1,234 @@
+//! Text input state (`TextInputState`), UTF-8 boundary helpers,
+//! `DrawTextInput`, and `DrawTextArea` widgets for `UiSurface`.
+
+/// Maximum allowed byte length inside `TextInputState` (defends against OOM bombs).
+pub const MAX_INPUT_LEN: I64 = 4096
+
+pub struct TextInputState {
+	pub value: String
+	pub cursor: I64
+	pub selStart: I64
+	pub selEnd: I64
+	pub password: Bool
+	pub placeholder: String
+	pub maxLen: I64
+}
+
+fun Utf8FloorBoundary(s: String, idx: I64) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	var i = if idx < 0 {
+		0
+	} else if idx > n {
+		n
+	} else {
+		idx
+	}
+	for i > 0 && i < n && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8PrevBoundary(s: String, idx: I64) -> I64 {
+	let cur = Utf8FloorBoundary(s, idx)
+	if cur <= 0 {
+		return 0
+	}
+	let bytes = s.Bytes()
+	var i = cur - 1
+	for i > 0 && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i -= 1
+	}
+	i
+}
+
+fun Utf8NextBoundary(s: String, idx: I64) -> I64 {
+	let bytes = s.Bytes()
+	let n = bytes.Len()
+	let cur = Utf8FloorBoundary(s, idx)
+	if cur >= n {
+		return n
+	}
+	var i = cur + 1
+	for i < n && (bytes[i] & 0xC0u8) == 0x80u8 {
+		i += 1
+	}
+	i
+}
+
+def TextInputState {
+	pub fun New(initial: String, maxLen: I64, password: Bool) -> TextInputState {
+		let cap = if maxLen <= 0 || maxLen > MAX_INPUT_LEN {
+			MAX_INPUT_LEN
+		} else {
+			maxLen
+		}
+		let v = if initial.Len() > cap {
+			initial.Slice(0, Utf8FloorBoundary(initial, cap))
+		} else {
+			initial
+		}
+		TextInputState{
+			value: v
+			cursor: v.Len()
+			selStart: 0
+			selEnd: 0
+			password: password
+			placeholder: ""
+			maxLen: cap
+		}
+	}
+
+	/// Inserts ASCII/UTF-8 text at the cursor, strictly clamped to `maxLen` on UTF-8 boundaries.
+	pub fun Insert(var self, text: String) {
+		let cap = if self.maxLen <= 0 || self.maxLen > MAX_INPUT_LEN {
+			MAX_INPUT_LEN
+		} else {
+			self.maxLen
+		}
+		let room = cap - self.value.Len()
+		if room <= 0 || text.Len() == 0 {
+			return
+		}
+		let addEnd = if text.Len() > room {
+			Utf8FloorBoundary(text, room)
+		} else {
+			text.Len()
+		}
+		if addEnd == 0 {
+			return
+		}
+		let add = if addEnd < text.Len() {
+			text.Slice(0, addEnd)
+		} else {
+			text
+		}
+		let cur = Utf8FloorBoundary(self.value, self.cursor)
+		let left = self.value.Slice(0, cur)
+		let right = self.value.Slice(cur, self.value.Len())
+		self.value = left + add + right
+		self.cursor = cur + add.Len()
+		self.selStart = self.cursor
+		self.selEnd = self.cursor
+	}
+
+	pub fun Backspace(var self) {
+		let cur = Utf8FloorBoundary(self.value, self.cursor)
+		if cur <= 0 || self.value.Len() == 0 {
+			return
+		}
+		let prev = Utf8PrevBoundary(self.value, cur)
+		self.value = self.value.Slice(0, prev) + self.value.Slice(cur, self.value.Len())
+		self.cursor = prev
+		self.selStart = self.cursor
+		self.selEnd = self.cursor
+	}
+
+	pub fun MoveLeft(var self) {
+		self.cursor = Utf8PrevBoundary(self.value, self.cursor)
+	}
+
+	pub fun MoveRight(var self) {
+		self.cursor = Utf8NextBoundary(self.value, self.cursor)
+	}
+
+	pub fun SelectAll(var self) {
+		self.selStart = 0
+		self.selEnd = self.value.Len()
+		self.cursor = self.value.Len()
+	}
+
+	pub fun DisplayText(self) -> String {
+		if self.value.Len() == 0 {
+			return self.placeholder
+		}
+		if !self.password {
+			return self.value
+		}
+		let sb = StringBuilder.WithCapacity(self.value.Len())
+		var i: I64 = 0
+		for i < self.value.Len() {
+			sb.AppendByte('*' as U8)
+			i += 1
+		}
+		sb.Build()
+	}
+}
+
+pub fun DrawTextInput[S](
+	var surf: S,
+	bounds: Rect,
+	st: TextInputState,
+	focused: Bool,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surface)
+	surf.StrokeRect(bounds, if focused { theme.accent } else { theme.border }, 1)
+	let ty = bounds.y + (if bounds.h > theme.charH {
+		(bounds.h - theme.charH) / 2
+	} else {
+		0
+	})
+	let text = st.DisplayText()
+	let color = if st.value.Len() == 0 {
+		theme.textMuted
+	} else {
+		theme.text
+	}
+	if st.selEnd > st.selStart && st.value.Len() > 0 {
+		let sx = bounds.x + 6 + st.selStart * theme.charW
+		let sw = (st.selEnd - st.selStart) * theme.charW
+		surf.FillRect(NewRect(sx, ty - 2, sw, theme.charH + 4), WithAlpha(theme.accent, 90u8))
+	}
+	surf.DrawText(bounds.x + 6, ty, text, color, 1)
+	if focused {
+		let cx = bounds.x + 6 + st.cursor * theme.charW
+		surf.FillRect(NewRect(cx, ty - 2, 1, theme.charH + 4), theme.accent)
+	}
+	_ = surf.PopClip()
+}
+
+// --- TextArea (multi-line viewport clipped with optional line numbers) ---
+
+pub fun DrawTextArea[S](
+	var surf: S,
+	bounds: Rect,
+	lines: Slice[String],
+	scrollLine: I64,
+	showLineNumbers: Bool,
+	theme: ThemeTokens,
+) where S: UiSurface {
+	if bounds.IsEmpty() || !surf.PushClip(bounds) {
+		return
+	}
+	surf.FillRect(bounds, theme.surface)
+	surf.StrokeRect(bounds, theme.border, 1)
+	let gutterW: I64 = if showLineNumbers { 36 } else { 0 }
+	if showLineNumbers {
+		surf.FillRect(NewRect(bounds.x + 1, bounds.y + 1, gutterW, bounds.h - 2), theme.surfaceAlt)
+	}
+	let start = if scrollLine < 0 {
+		0
+	} else if scrollLine > lines.Len() {
+		lines.Len()
+	} else {
+		scrollLine
+	}
+	let lh = theme.lineHeight
+	let maxVisible = if lh > 0 { (bounds.h - 8) / lh + 1 } else { 0 }
+	var row: I64 = 0
+	for row < maxVisible && start + row < lines.Len() {
+		let idx = start + row
+		let y = bounds.y + 6 + row * lh
+		if showLineNumbers {
+			surf.DrawText(bounds.x + 6, y, (idx + 1).ToString(), theme.textMuted, 1)
+		}
+		surf.DrawText(bounds.x + gutterW + 8, y, lines[idx], theme.text, 1)
+		row += 1
+	}
+	_ = surf.PopClip()
+}

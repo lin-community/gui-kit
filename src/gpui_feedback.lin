@@ -1,0 +1,316 @@
+//! Layered GPUI feedback & placeholder components built on `gui@0.3.0`:
+//! `Tooltip`, `Toast`, `EmptyState`, and `DropZone`.
+
+import gui
+
+// --- 1. Tooltip ---
+
+/// Floating tooltip pill rendered on `Z_LAYER_TOOLTIP` with `ShadowSm`.
+pub struct Tooltip {
+	pub text: String
+	pub visible: Bool = true
+}
+
+def Tooltip {
+	pub fun New(text: String) -> Tooltip {
+		Tooltip{ text: text }
+	}
+
+	pub fun Paint(
+		self,
+		anchor: gui.Rect,
+		viewport: gui.Rect,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+	) -> gui.Rect {
+		if !self.visible || self.text.Len() == 0 {
+			return gui.Rect.Zero()
+		}
+		let d = theme.design
+		let style = gui.TextRunStyle{ fontPx: d.typography.sm; color: d.textPrimary }
+		let tm = textSys.MeasureTextPx(self.text, style)
+		let w = tm.x + 16.0
+		let h = MaxKitF64(24.0, tm.y + 8.0)
+		let x = ClampKitF64(
+			anchor.CenterX() - w * 0.5,
+			viewport.x + 4.0,
+			MaxKitF64(viewport.x + 4.0, viewport.Right() - w - 4.0),
+		)
+		let y = ClampKitF64(
+			anchor.y - h - 6.0,
+			viewport.y + 4.0,
+			MaxKitF64(viewport.y + 4.0, viewport.Bottom() - h - 4.0),
+		)
+		let r = gui.Rect.New(x, y, w, h)
+		scene.PushLayer(Z_LAYER_TOOLTIP)
+		scene.PaintShadow(r, gui.Corners.All(d.radii.sm), d.shadowSm)
+		scene.PaintQuad(r, d.popoverBg, gui.Corners.All(d.radii.sm), d.borderStrong, gui.Edges.All(1.0))
+		_ = textSys.PaintTextToScene(var scene, gui.Vec2.New(r.x + 8.0, r.y + 4.0), self.text, style)
+		scene.PopLayer()
+		r
+	}
+}
+
+// --- 2. Toast (Info/Success/Warning/Error) ---
+
+pub enum ToastLevel {
+	Info
+	Success
+	Warning
+	Error
+}
+
+/// Layered notification toast rendered on `Z_LAYER_TOAST` with `ShadowMd`.
+pub struct Toast {
+	pub title: String
+	pub message: String = ""
+	pub level: ToastLevel = .Info
+}
+
+def Toast {
+	pub fun New(level: ToastLevel, title: String, message: String) -> Toast {
+		Toast{ title: title; message: message; level: level }
+	}
+
+	pub fun LevelColor(self, theme: KitTheme) -> gui.Color {
+		let d = theme.design
+		match self.level {
+			.Info => d.accent
+			.Success => d.success
+			.Warning => d.warning
+			.Error => d.danger
+		}
+	}
+
+	pub fun Paint(
+		self,
+		viewport: gui.Rect,
+		stackIndex: I64,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+	) -> gui.Rect {
+		if viewport.IsEmpty() {
+			return gui.Rect.Zero()
+		}
+		let d = theme.design
+		let w = MinKitF64(300.0, MaxKitF64(160.0, viewport.width - 24.0))
+		let h = if self.message.Len() > 0 { 52.0 } else { 36.0 }
+		let x = viewport.Right() - w - 16.0
+		let y = viewport.Bottom() - 16.0 - (stackIndex + 1) as F64 * (h + 8.0)
+		let r = gui.Rect.New(x, y, w, h)
+		scene.PushLayer(Z_LAYER_TOAST)
+		scene.PaintShadow(r, gui.Corners.All(d.radii.md), d.shadowMd)
+		scene.PaintQuad(r, d.popoverBg, gui.Corners.All(d.radii.md), d.borderStrong, gui.Edges.All(1.0))
+		scene.InsertQuad(gui.SceneQuad{
+			bounds: gui.Rect.New(r.x + 1.0, r.y + 6.0, 3.0, r.height - 12.0)
+			background: self.LevelColor(theme)
+			cornerRadii: gui.Corners.All(1.5)
+		})
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(r.x + 14.0, r.y + 8.0),
+			self.title,
+			gui.TextRunStyle{ fontPx: d.typography.body; color: d.textPrimary },
+		)
+		if self.message.Len() > 0 {
+			_ = textSys.PaintTextToScene(
+				var scene,
+				gui.Vec2.New(r.x + 14.0, r.y + 28.0),
+				self.message,
+				gui.TextRunStyle{ fontPx: d.typography.sm; color: d.textSecondary },
+			)
+		}
+		scene.PopLayer()
+		r
+	}
+}
+
+// --- 3. EmptyState ---
+
+/// Centered macOS empty-state panel with icon badge, title, description, and optional action button.
+pub struct EmptyState {
+	pub id: String = "empty-state"
+	pub iconText: String = "[]"
+	pub title: String
+	pub description: String = ""
+	pub actionLabel: String = ""
+	pub onAction: ?(() -> Unit) = .None
+}
+
+def EmptyState {
+	pub fun New(title: String, description: String) -> EmptyState {
+		EmptyState{ title: title; description: description }
+	}
+
+	pub fun WithAction(self, label: String, onAction: () -> Unit) -> EmptyState {
+		var e = self
+		e.actionLabel = label
+		e.onAction = .Some(onAction)
+		e
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let icon = gui.Div
+			.New()
+			.W(40.0)
+			.H(40.0)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyCenter()
+			.Rounded(d.radii.lg)
+			.Bg(d.controlBg)
+			.Text(self.iconText)
+			.TextSize(d.typography.title)
+			.TextColor(d.textSecondary)
+			.TextAlign(.Center)
+		var col = gui.Div
+			.New()
+			.Id(self.id)
+			.FlexCol()
+			.ItemsCenter()
+			.JustifyCenter()
+			.WFull()
+			.Padding(24.0)
+			.Gap(8.0)
+			.Child(icon)
+			.Child(gui.Div.New().Text(self.title).TextSize(d.typography.title).TextColor(d.textPrimary))
+		if self.description.Len() > 0 {
+			col = col.Child(gui.Div
+				.New()
+				.Text(self.description)
+				.TextSize(d.typography.body)
+				.TextColor(d.textSecondary))
+		}
+		if self.actionLabel.Len() > 0 {
+			var btn = Button.Primary(self.id + ":action", self.actionLabel)
+			match self.onAction {
+				.Some(cb) => btn = btn.OnClick(cb)
+				.None => {}
+			}
+			col = col.Child(btn.Render(theme))
+		}
+		col
+	}
+}
+
+// --- 4. DropZone ---
+
+/// File drag-and-drop target zone with active highlight and dashed border painting.
+pub struct DropZone {
+	pub id: String = "drop-zone"
+	pub title: String = "Drop files here"
+	pub subtitle: String = "Supports archives, snapshots, and folders"
+	pub dragActive: Bool = false
+	pub disabled: Bool = false
+}
+
+def DropZone {
+	pub fun New(title: String, subtitle: String) -> DropZone {
+		DropZone{ title: title; subtitle: subtitle }
+	}
+
+	pub fun WithDragActive(self, active: Bool) -> DropZone {
+		var z = self
+		z.dragActive = active
+		z
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let bg = if self.dragActive && !self.disabled {
+			d.accentSubtle
+		} else {
+			d.rowAlt
+		}
+		let borderCol = if self.dragActive && !self.disabled {
+			d.accent
+		} else {
+			d.borderStrong
+		}
+		gui.Div
+			.New()
+			.Id(self.id)
+			.FlexCol()
+			.ItemsCenter()
+			.JustifyCenter()
+			.WFull()
+			.H(110.0)
+			.Padding(16.0)
+			.Gap(4.0)
+			.Rounded(d.radii.lg)
+			.Bg(bg)
+			.Border(if self.dragActive { 2.0 } else { 1.0 }, borderCol)
+			.Child(gui.Div.New().Text(self.title).TextSize(d.typography.title).TextColor(d.textPrimary))
+			.Child(gui.Div.New().Text(self.subtitle).TextSize(d.typography.sm).TextColor(d.textSecondary))
+	}
+
+	/// Paints the drop zone with a dashed perimeter outline into `scene`.
+	pub fun Paint(self, bounds: gui.Rect, theme: KitTheme, var scene: gui.Scene, textSys: gui.TextSystem) {
+		if bounds.IsEmpty() {
+			return
+		}
+		let d = theme.design
+		let bg = if self.dragActive && !self.disabled {
+			d.accentSubtle
+		} else {
+			d.rowAlt
+		}
+		let dashCol = if self.dragActive && !self.disabled {
+			d.accent
+		} else {
+			d.borderStrong
+		}
+		scene.PaintQuad(bounds, bg, gui.Corners.All(d.radii.lg), gui.Color.Transparent(), gui.Edges.Zero())
+		let dashLen = 8.0
+		let step = 14.0
+		var x = bounds.x + 8.0
+		for x + dashLen <= bounds.Right() - 8.0 {
+			scene.InsertQuad(gui.SceneQuad{
+				bounds: gui.Rect.New(x, bounds.y + 1.0, dashLen, 1.5)
+				background: dashCol
+			})
+			scene.InsertQuad(gui.SceneQuad{
+				bounds: gui.Rect.New(x, bounds.Bottom() - 2.5, dashLen, 1.5)
+				background: dashCol
+			})
+			x += step
+		}
+		var y = bounds.y + 8.0
+		for y + dashLen <= bounds.Bottom() - 8.0 {
+			scene.InsertQuad(gui.SceneQuad{
+				bounds: gui.Rect.New(bounds.x + 1.0, y, 1.5, dashLen)
+				background: dashCol
+			})
+			scene.InsertQuad(gui.SceneQuad{
+				bounds: gui.Rect.New(bounds.Right() - 2.5, y, 1.5, dashLen)
+				background: dashCol
+			})
+			y += step
+		}
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(bounds.x + 12.0, bounds.CenterY() - 14.0),
+			self.title,
+			gui.TextRunStyle{
+				fontPx: d.typography.title
+				color: d.textPrimary
+				align: .Center
+				wrapWidthPx: MaxKitF64(24.0, bounds.width - 24.0)
+			},
+		)
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(bounds.x + 12.0, bounds.CenterY() + 6.0),
+			self.subtitle,
+			gui.TextRunStyle{
+				fontPx: d.typography.sm
+				color: d.textSecondary
+				align: .Center
+				wrapWidthPx: MaxKitF64(24.0, bounds.width - 24.0)
+			},
+		)
+	}
+}

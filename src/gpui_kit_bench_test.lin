@@ -1,0 +1,84 @@
+@file:When(BuildTarget.IS_TEST)
+
+import gui
+import std.testing
+
+@Bench
+fun BenchGpuiKitVirtualTable100k(b: ^testing.Bench) {
+	let theme = KitTheme.Default()
+	let cols = [
+		VirtualTableColumn.New("name", "Object", 200.0),
+		VirtualTableColumn.New("size", "Size", 90.0).WithAlign(.Right),
+		VirtualTableColumn.New("status", "Health", 110.0),
+	]
+	var vt = VirtualTable.New(cols, 100_000, 28.0, 420.0)
+	vt.ToggleSort(0)
+	vt.ScrollToRow(50_000)
+	let bounds = gui.Rect.New(0.0, 0.0, 440.0, 448.0)
+	let sceneBox = box gui.Scene.New(bounds)
+	let ts = gui.TextSystem.New()
+	b.Iter { =>
+		sceneBox.Reset(bounds)
+		let painted = vt.Paint(bounds, theme, var *sceneBox, ts, (_: I64, col: I64) => if col == 0 {
+			"shard-block"
+		} else if col == 1 {
+			"4.0 MB"
+		} else {
+			"Healthy"
+		})
+		b.Keep(painted)
+	}
+}
+
+@Bench
+fun BenchGpuiKitCompositeFrame(b: ^testing.Bench) {
+	let theme = KitTheme.Default()
+	let w = 800.0
+	let h = 520.0
+	let vp = gui.Rect.New(0.0, 0.0, w, h)
+	let win = gui.GpuiWindow.WithTheme(w, h, theme.design)
+	let cols = [
+		VirtualTableColumn.New("name", "Object", 180.0),
+		VirtualTableColumn.New("size", "Size", 80.0),
+		VirtualTableColumn.New("state", "State", 80.0),
+	]
+	var vt = VirtualTable.New(cols, 100_000, 28.0, 220.0)
+	vt.ScrollToRow(25_000)
+	let health = BlockHealthGrid.New([.Healthy, .Healthy, .Healthy, .Healthy, .Corrupted, .Healed, .Parity, .Parity], 8)
+	let menu = ContextMenu.New([
+		ContextMenuItem.Action("open", "Inspect", "Cmd+I"),
+		ContextMenuItem.Action("heal", "Heal", "Cmd+H"),
+	]).WithHovered(0)
+	let modal = Modal.New("Confirm Repair", "Heal shard #4?")
+	b.Iter { =>
+		win.BeginFrame(gui.GuiInput.New().WithMousePos(120.0, 96.0))
+		let root = gui.Div
+			.New()
+			.WFull()
+			.HFull()
+			.FlexCol()
+			.Bg(theme.design.windowBg)
+			.Child(TitleBar.New("Acorn Vault").Render(theme))
+			.Child(gui.Div
+				.New()
+				.FlexRow()
+				.FlexGrow(1.0)
+				.WFull()
+				.Child(Sidebar.New(180.0)
+					.AddSection(SidebarSection.New("LIBRARY", [
+						SidebarItem.New("all", "All Files").WithBadge(100),
+						SidebarItem.New("health", "Health").WithBadge(4),
+					]))
+					.WithSelected("all")
+					.Render(theme))
+				.Child(gui.Div.New().FlexGrow(1.0).HFull().Bg(theme.design.canvasBg)))
+			.Child(StatusBar.New([StatusSegment.New("Ready")], [StatusSegment.New("100k")]).Render(theme))
+		var sc = win.RenderFrame(root)
+		let ts = win.TextSystem()
+		_ = vt.Paint(gui.Rect.New(180.0, 40.0, 380.0, 248.0), theme, var sc, ts, (_: I64, _: I64) => "shard")
+		_ = health.Paint(gui.Rect.New(192.0, 300.0, 340.0, 40.0), theme, var sc)
+		_ = menu.Paint(gui.Vec2.New(240.0, 120.0), vp, theme, var sc, ts)
+		_ = modal.Paint(vp, theme, var sc, ts)
+		b.Keep(sc.Len())
+	}
+}

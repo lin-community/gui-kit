@@ -1,0 +1,407 @@
+//! GPUI-Component navigation & layout chrome built on `gui@0.3.0`:
+//! `SplitPane`, `Breadcrumb`, `Tabs`, and `StatusBar`.
+
+import gui
+
+// --- 1. SplitPane (horizontal/vertical resizable state with clamped ratio & hairline divider) ---
+
+pub enum SplitOrientation {
+	Horizontal
+	Vertical
+}
+
+/// Resizable split-pane state with clamped ratio and hairline divider geometry.
+pub struct SplitPane {
+	pub id: String = "split-pane"
+	pub orientation: SplitOrientation = .Horizontal
+	pub ratio: F64 = 0.3
+	pub minRatio: F64 = 0.1
+	pub maxRatio: F64 = 0.9
+	pub dividerWidth: F64 = 1.0
+}
+
+def SplitPane {
+	pub fun New(orientation: SplitOrientation, ratio: F64) -> SplitPane {
+		SplitPane{ orientation: orientation; ratio: ClampKitF64(ratio, 0.1, 0.9) }
+	}
+
+	pub fun WithBounds(self, minRatio: F64, maxRatio: F64) -> SplitPane {
+		var sp = self
+		let lo = ClampKitF64(minRatio, 0.05, 0.95)
+		let hi = ClampKitF64(maxRatio, lo, 0.95)
+		sp.minRatio = lo
+		sp.maxRatio = hi
+		sp.ratio = ClampKitF64(sp.ratio, lo, hi)
+		sp
+	}
+
+	pub fun SetRatio(var self, ratio: F64) {
+		self.ratio = ClampKitF64(ratio, self.minRatio, self.maxRatio)
+	}
+
+	/// Adjusts the split ratio by a pointer drag delta in logical pixels across `totalSpanPx`.
+	pub fun DragBy(var self, deltaPx: F64, totalSpanPx: F64) {
+		if !(totalSpanPx > 0.0) {
+			return
+		}
+		self.SetRatio(self.ratio + deltaPx / totalSpanPx)
+	}
+
+	/// Computes `(firstRect, dividerRect, secondRect)` within `bounds`.
+	pub fun ComputeBounds(self, bounds: gui.Rect) -> struct(gui.Rect, gui.Rect, gui.Rect) {
+		let divW = MaxKitF64(1.0, self.dividerWidth)
+		let r = ClampKitF64(self.ratio, self.minRatio, self.maxRatio)
+		match self.orientation {
+			.Horizontal => {
+				let avail = MaxKitF64(0.0, bounds.width - divW)
+				let firstW = avail * r
+				let secondW = MaxKitF64(0.0, avail - firstW)
+				.(gui.Rect.New(bounds.x, bounds.y, firstW, bounds.height), gui.Rect.New(bounds.x + firstW, bounds.y, divW, bounds.height), gui.Rect.New(bounds.x + firstW + divW, bounds.y, secondW, bounds.height))
+			}
+			.Vertical => {
+				let avail = MaxKitF64(0.0, bounds.height - divW)
+				let firstH = avail * r
+				let secondH = MaxKitF64(0.0, avail - firstH)
+				.(gui.Rect.New(bounds.x, bounds.y, bounds.width, firstH), gui.Rect.New(bounds.x, bounds.y + firstH, bounds.width, divW), gui.Rect.New(bounds.x, bounds.y + firstH + divW, bounds.width, secondH))
+			}
+		}
+	}
+
+	pub fun Render(self, first: gui.Div, second: gui.Div, theme: KitTheme) -> gui.Div {
+		let r = ClampKitF64(self.ratio, self.minRatio, self.maxRatio)
+		let divW = MaxKitF64(1.0, self.dividerWidth)
+		let firstWrap = gui.Div.New().Id(self.id + ":first").FlexGrow(r).Clip().Child(first)
+		let secondWrap = gui.Div
+			.New()
+			.Id(self.id + ":second")
+			.FlexGrow(1.0 - r)
+			.Clip()
+			.Child(second)
+		match self.orientation {
+			.Horizontal => gui.Div
+				.New()
+				.Id(self.id)
+				.FlexRow()
+				.WFull()
+				.HFull()
+				.Child(firstWrap.HFull())
+				.Child(gui.Div.New().Id(self.id + ":divider").W(divW).HFull().Bg(theme.design.hairline))
+				.Child(secondWrap.HFull())
+			.Vertical => gui.Div
+				.New()
+				.Id(self.id)
+				.FlexCol()
+				.WFull()
+				.HFull()
+				.Child(firstWrap.WFull())
+				.Child(gui.Div.New().Id(self.id + ":divider").WFull().H(divW).Bg(theme.design.hairline))
+				.Child(secondWrap.WFull())
+		}
+	}
+}
+
+// --- 2. Breadcrumb (clickable path segments + chevron separators) ---
+
+pub struct BreadcrumbSegment {
+	pub id: String
+	pub label: String
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def BreadcrumbSegment {
+	pub fun New(id: String, label: String) -> BreadcrumbSegment {
+		BreadcrumbSegment{ id: id; label: label }
+	}
+
+	pub fun OnClick(self, cb: () -> Unit) -> BreadcrumbSegment {
+		var s = self
+		s.onClick = .Some(cb)
+		s
+	}
+}
+
+/// Clickable path breadcrumb bar with `>` chevron separators.
+pub struct Breadcrumb {
+	pub id: String = "breadcrumb"
+	pub segments: List[BreadcrumbSegment] = []
+	pub separator: String = ">"
+}
+
+def Breadcrumb {
+	pub fun New(segments: List[BreadcrumbSegment]) -> Breadcrumb {
+		Breadcrumb{ segments: segments }
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		var row = gui.Div.New().Id(self.id).FlexRow().ItemsCenter().Gap(4.0).H(28.0).Px(8.0)
+		var i = 0
+		for i < self.segments.Len() {
+			let seg = self.segments[i]
+			let isLast = i == self.segments.Len() - 1
+			var item = gui.Div
+				.New()
+				.Id(self.id + ":seg:" + seg.id)
+				.Px(6.0)
+				.Py(3.0)
+				.Rounded(d.radii.xs)
+				.Text(seg.label)
+				.TextSize(d.typography.body)
+				.TextColor(if isLast {
+					d.textPrimary
+				} else {
+					d.textSecondary
+				})
+			if !isLast {
+				item = item.HoverBg(d.controlHover)
+				match seg.onClick {
+					.Some(cb) => item = item.OnClick(cb)
+					.None => {}
+				}
+			}
+			row = row.Child(item)
+			if !isLast {
+				row = row.Child(gui.Div
+					.New()
+					.Text(self.separator)
+					.TextSize(d.typography.sm)
+					.TextColor(d.textTertiary))
+			}
+			i += 1
+		}
+		row
+	}
+}
+
+// --- 3. Tabs (macOS Pill or Underline tab bar) ---
+
+pub enum TabsStyle {
+	Pill
+	Underline
+}
+
+pub struct KitTab {
+	pub id: String
+	pub label: String
+	pub badge: String = ""
+	pub closable: Bool = false
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def KitTab {
+	pub fun New(id: String, label: String) -> KitTab {
+		KitTab{ id: id; label: label }
+	}
+
+	pub fun WithBadge(self, badge: String) -> KitTab {
+		var t = self
+		t.badge = badge
+		t
+	}
+
+	pub fun OnClick(self, cb: () -> Unit) -> KitTab {
+		var t = self
+		t.onClick = .Some(cb)
+		t
+	}
+}
+
+/// macOS Pill or Underline tab bar.
+pub struct Tabs {
+	pub id: String = "tabs"
+	pub tabs: List[KitTab] = []
+	pub activeIndex: I64 = 0
+	pub style: TabsStyle = .Pill
+}
+
+def Tabs {
+	pub fun New(tabs: List[KitTab], activeIndex: I64) -> Tabs {
+		Tabs{ tabs: tabs; activeIndex: activeIndex }
+	}
+
+	pub fun WithStyle(self, style: TabsStyle) -> Tabs {
+		var t = self
+		t.style = style
+		t
+	}
+
+	pub fun Select(var self, index: I64) {
+		if index >= 0 && index < self.tabs.Len() {
+			self.activeIndex = index
+		}
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		var bar = match self.style {
+			.Pill => gui.Div
+				.New()
+				.Id(self.id)
+				.FlexRow()
+				.ItemsCenter()
+				.Gap(4.0)
+				.Padding(3.0)
+				.Rounded(d.radii.md)
+				.Bg(d.controlBg)
+			.Underline => gui.Div
+				.New()
+				.Id(self.id)
+				.FlexRow()
+				.ItemsCenter()
+				.Gap(4.0)
+				.WFull()
+				.H(32.0)
+				.Px(8.0)
+				.Bg(d.toolbarBg)
+				.BorderB(1.0, d.hairline)
+		}
+		var i = 0
+		for i < self.tabs.Len() {
+			let tab = self.tabs[i]
+			let active = i == self.activeIndex
+			let text = if tab.badge.Len() > 0 {
+				tab.label + " (" + tab.badge + ")"
+			} else {
+				tab.label
+			}
+			var el = match self.style {
+				.Pill => {
+					var pill = gui.Div
+						.New()
+						.Id(self.id + ":tab:" + tab.id)
+						.Px(10.0)
+						.Py(4.0)
+						.Rounded(d.radii.sm)
+						.Bg(if active {
+							d.surfaceElevated
+						} else {
+							gui.Color.Transparent()
+						})
+						.HoverBg(if active {
+							d.surfaceElevated
+						} else {
+							d.controlHover
+						})
+						.Text(text)
+						.TextSize(d.typography.sm)
+						.TextColor(if active {
+							d.textPrimary
+						} else {
+							d.textSecondary
+						})
+						.Focusable("Tabs")
+					if active {
+						pill = pill.Shadow(d.shadowSm)
+					}
+					pill
+				}
+				.Underline => {
+					var ul = gui.Div
+						.New()
+						.Id(self.id + ":tab:" + tab.id)
+						.Px(10.0)
+						.H(32.0)
+						.FlexRow()
+						.ItemsCenter()
+						.HoverBg(d.controlHover)
+						.Text(text)
+						.TextSize(d.typography.body)
+						.TextColor(if active { d.accent } else { d.textSecondary })
+						.Focusable("Tabs")
+					if active {
+						ul = ul.BorderB(2.0, d.accent)
+					}
+					ul
+				}
+			}
+			match tab.onClick {
+				.Some(cb) => el = el.OnClick(cb)
+				.None => {}
+			}
+			bar = bar.Child(el)
+			i += 1
+		}
+		bar
+	}
+}
+
+// --- 4. StatusBar (compact 24px bottom bar with left/right segments) ---
+
+pub struct StatusSegment {
+	pub text: String
+	pub tone: BadgeTone = .Neutral
+}
+
+def StatusSegment {
+	pub fun New(text: String) -> StatusSegment {
+		StatusSegment{ text: text }
+	}
+
+	pub fun WithTone(self, tone: BadgeTone) -> StatusSegment {
+		var s = self
+		s.tone = tone
+		s
+	}
+}
+
+/// Compact 24px macOS bottom status bar with left and right segments.
+pub struct StatusBar {
+	pub id: String = "statusbar"
+	pub height: F64 = 24.0
+	pub left: List[StatusSegment] = []
+	pub right: List[StatusSegment] = []
+}
+
+def StatusBar {
+	pub fun New(left: List[StatusSegment], right: List[StatusSegment]) -> StatusBar {
+		StatusBar{ left: left; right: right }
+	}
+
+	fun RenderSegment(seg: StatusSegment, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let fg = match seg.tone {
+			.Neutral => d.textSecondary
+			_ => theme.PillFg(seg.tone)
+		}
+		gui.Div
+			.New()
+			.FlexRow()
+			.ItemsCenter()
+			.Gap(4.0)
+			.Text(seg.text)
+			.TextSize(d.typography.sm)
+			.TextColor(fg)
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		var leftRow = gui.Div.New().Id(self.id + ":left").FlexRow().ItemsCenter().Gap(12.0)
+		var i = 0
+		for i < self.left.Len() {
+			leftRow = leftRow.Child(StatusBar.RenderSegment(self.left[i], theme))
+			i += 1
+		}
+		var rightRow = gui.Div.New().Id(self.id + ":right").FlexRow().ItemsCenter().Gap(12.0)
+		i = 0
+		for i < self.right.Len() {
+			rightRow = rightRow.Child(StatusBar.RenderSegment(self.right[i], theme))
+			i += 1
+		}
+		DivBorderTop(
+			gui.Div
+				.New()
+				.Id(self.id)
+				.FlexRow()
+				.ItemsCenter()
+				.JustifyBetween()
+				.WFull()
+				.H(self.height)
+				.Px(10.0)
+				.Bg(d.toolbarBg)
+				.Child(leftRow)
+				.Child(rightRow),
+			1.0,
+			d.hairline,
+		)
+	}
+}

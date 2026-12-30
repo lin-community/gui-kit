@@ -1,0 +1,409 @@
+//! GPUI-Component toggles, value inputs, and indicators built on `gui@0.3.0`:
+//! `Checkbox`, `Switch`, `Slider`, `Badge`, and `ProgressBar`.
+
+import gui
+
+// --- 1. Checkbox ---
+
+/// macOS rounded-4px checkbox control with checkmark fill and label.
+pub struct Checkbox {
+	pub id: String = "checkbox"
+	pub label: String = ""
+	pub checked: Bool = false
+	pub disabled: Bool = false
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def Checkbox {
+	pub fun New(id: String, label: String, checked: Bool) -> Checkbox {
+		Checkbox{ id: id; label: label; checked: checked }
+	}
+
+	pub fun Toggle(var self) {
+		if !self.disabled {
+			self.checked = !self.checked
+		}
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let boxBg = if self.disabled {
+			d.controlBg
+		} else if self.checked {
+			d.accent
+		} else {
+			d.inputBg
+		}
+		var boxEl = gui.Div
+			.New()
+			.Id(self.id + ":box")
+			.W(16.0)
+			.H(16.0)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyCenter()
+			.Rounded(d.radii.xs)
+			.Bg(boxBg)
+			.Border(1.0, if self.checked && !self.disabled {
+				d.accent
+			} else {
+				d.borderStrong
+			})
+		if self.checked {
+			boxEl = boxEl.Text("v").TextSize(10.0).TextColor(d.textOnAccent).TextAlign(.Center)
+		}
+		var row = gui.Div.New().Id(self.id).FlexRow().ItemsCenter().Gap(8.0).Child(boxEl)
+		if self.label.Len() > 0 {
+			row = row.Child(gui.Div
+				.New()
+				.Text(self.label)
+				.TextSize(d.typography.body)
+				.TextColor(if self.disabled {
+					d.textDisabled
+				} else {
+					d.textPrimary
+				}))
+		}
+		if !self.disabled {
+			row = row.Focusable("Checkbox")
+			match self.onClick {
+				.Some(cb) => row = row.OnClick(cb)
+				.None => {}
+			}
+		}
+		row
+	}
+}
+
+// --- 2. Switch (macOS pill toggle) ---
+
+/// macOS pill toggle switch (36×20 rounded track + 16×16 circular white thumb with `ShadowSm`).
+pub struct Switch {
+	pub id: String = "switch"
+	pub label: String = ""
+	pub checked: Bool = false
+	pub disabled: Bool = false
+	pub onClick: ?(() -> Unit) = .None
+}
+
+def Switch {
+	pub fun New(id: String, checked: Bool) -> Switch {
+		Switch{ id: id; checked: checked }
+	}
+
+	pub fun WithLabel(self, label: String) -> Switch {
+		var s = self
+		s.label = label
+		s
+	}
+
+	pub fun Toggle(var self) {
+		if !self.disabled {
+			self.checked = !self.checked
+		}
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let trackBg = if self.disabled {
+			d.controlBg
+		} else if self.checked {
+			d.accent
+		} else {
+			d.controlHover
+		}
+		let thumb = gui.Div
+			.New()
+			.Id(self.id + ":thumb")
+			.W(16.0)
+			.H(16.0)
+			.Rounded(8.0)
+			.Bg(gui.Color.White())
+			.Shadow(d.shadowSm)
+		var track = gui.Div
+			.New()
+			.Id(self.id + ":track")
+			.FlexRow()
+			.ItemsCenter()
+			.W(36.0)
+			.H(20.0)
+			.Px(2.0)
+			.Rounded(10.0)
+			.Bg(trackBg)
+			.Child(thumb)
+		track = if self.checked {
+			track.JustifyEnd()
+		} else {
+			track.JustifyStart()
+		}
+		var row = gui.Div.New().Id(self.id).FlexRow().ItemsCenter().Gap(8.0).Child(track)
+		if self.label.Len() > 0 {
+			row = row.Child(gui.Div
+				.New()
+				.Text(self.label)
+				.TextSize(d.typography.body)
+				.TextColor(if self.disabled {
+					d.textDisabled
+				} else {
+					d.textPrimary
+				}))
+		}
+		if !self.disabled {
+			row = row.Focusable("Switch")
+			match self.onClick {
+				.Some(cb) => row = row.OnClick(cb)
+				.None => {}
+			}
+		}
+		row
+	}
+}
+
+// --- 3. Slider (rounded track + circular thumb with shadow) ---
+
+/// macOS horizontal slider with rounded 4px track and circular thumb with `ShadowSm`.
+pub struct Slider {
+	pub id: String = "slider"
+	pub value: F64 = 0.5
+	pub minVal: F64 = 0.0
+	pub maxVal: F64 = 1.0
+	pub width: F64 = 180.0
+	pub disabled: Bool = false
+}
+
+def Slider {
+	pub fun New(id: String, value: F64, minVal: F64, maxVal: F64) -> Slider {
+		var s = Slider{ id: id; minVal: minVal; maxVal: maxVal }
+		s.SetValue(value)
+		s
+	}
+
+	pub fun Ratio(self) -> F64 {
+		let span = self.maxVal - self.minVal
+		if !(span > 0.0) {
+			return 0.0
+		}
+		ClampKitF64((self.value - self.minVal) / span, 0.0, 1.0)
+	}
+
+	pub fun SetValue(var self, v: F64) {
+		self.value = ClampKitF64(v, self.minVal, self.maxVal)
+	}
+
+	pub fun SetNormalized(var self, ratio: F64) {
+		let r = ClampKitF64(ratio, 0.0, 1.0)
+		self.value = self.minVal + (self.maxVal - self.minVal) * r
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let fillW = MaxKitF64(0.0, (self.width - 16.0) * self.Ratio())
+		let fillBar = gui.Div
+			.New()
+			.W(fillW)
+			.H(4.0)
+			.Rounded(2.0)
+			.Bg(if self.disabled {
+				d.textDisabled
+			} else {
+				d.accent
+			})
+		let thumb = gui.Div
+			.New()
+			.Id(self.id + ":thumb")
+			.W(16.0)
+			.H(16.0)
+			.Rounded(8.0)
+			.Bg(gui.Color.White())
+			.Border(1.0, d.borderStrong)
+			.Shadow(d.shadowSm)
+		gui.Div
+			.New()
+			.Id(self.id)
+			.FlexRow()
+			.ItemsCenter()
+			.W(self.width)
+			.H(20.0)
+			.Rounded(2.0)
+			.Bg(d.controlBg)
+			.Child(fillBar)
+			.Child(thumb)
+	}
+
+	pub fun Paint(self, bounds: gui.Rect, theme: KitTheme, var scene: gui.Scene) {
+		if bounds.IsEmpty() {
+			return
+		}
+		let d = theme.design
+		let r = self.Ratio()
+		let trackY = bounds.y + (bounds.height - 4.0) * 0.5
+		scene.PaintQuad(
+			gui.Rect.New(bounds.x, trackY, bounds.width, 4.0),
+			d.controlBg,
+			gui.Corners.All(2.0),
+			gui.Color.Transparent(),
+			gui.Edges.Zero(),
+		)
+		let thumbSize = 16.0
+		let travel = MaxKitF64(0.0, bounds.width - thumbSize)
+		let fillW = travel * r + thumbSize * 0.5
+		scene.PaintQuad(
+			gui.Rect.New(bounds.x, trackY, fillW, 4.0),
+			if self.disabled {
+				d.textDisabled
+			} else {
+				d.accent
+			},
+			gui.Corners.All(2.0),
+			gui.Color.Transparent(),
+			gui.Edges.Zero(),
+		)
+		let thumbRect = gui.Rect.New(
+			bounds.x + travel * r,
+			bounds.y + (bounds.height - thumbSize) * 0.5,
+			thumbSize,
+			thumbSize,
+		)
+		scene.PaintShadow(thumbRect, gui.Corners.All(thumbSize * 0.5), d.shadowSm)
+		scene.PaintQuad(
+			thumbRect,
+			gui.Color.White(),
+			gui.Corners.All(thumbSize * 0.5),
+			d.borderStrong,
+			gui.Edges.All(1.0),
+		)
+	}
+}
+
+// --- 4. Badge (semantic pill: Neutral/Accent/Success/Warning/Danger) ---
+
+/// Compact semantic pill badge (`Neutral`/`Accent`/`Success`/`Warning`/`Danger`/`Info`).
+pub struct Badge {
+	pub label: String
+	pub tone: BadgeTone = .Neutral
+}
+
+def Badge {
+	pub fun New(label: String, tone: BadgeTone) -> Badge {
+		Badge{ label: label; tone: tone }
+	}
+
+	pub fun Neutral(label: String) -> Badge {
+		Badge{ label: label; tone: .Neutral }
+	}
+
+	pub fun Accent(label: String) -> Badge {
+		Badge{ label: label; tone: .Accent }
+	}
+
+	pub fun Success(label: String) -> Badge {
+		Badge{ label: label; tone: .Success }
+	}
+
+	pub fun Warning(label: String) -> Badge {
+		Badge{ label: label; tone: .Warning }
+	}
+
+	pub fun Danger(label: String) -> Badge {
+		Badge{ label: label; tone: .Danger }
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		gui.Div
+			.New()
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyCenter()
+			.Px(8.0)
+			.Py(2.0)
+			.Rounded(d.radii.lg)
+			.Bg(theme.PillBg(self.tone))
+			.Text(self.label)
+			.TextSize(d.typography.sm)
+			.TextColor(theme.PillFg(self.tone))
+	}
+}
+
+// --- 5. ProgressBar (determinate % + throughput/ETA + optional cancel) ---
+
+/// Determinate desktop progress bar with percentage, optional throughput/ETA readout, and cancel button.
+pub struct ProgressBar {
+	pub id: String = "progress"
+	pub progress: F64 = 0.0
+	pub label: String = ""
+	pub throughputText: String = ""
+	pub etaText: String = ""
+	pub tone: BadgeTone = .Accent
+	pub width: F64 = 260.0
+	pub cancellable: Bool = false
+	pub onCancel: ?(() -> Unit) = .None
+}
+
+def ProgressBar {
+	pub fun New(id: String, progress: F64) -> ProgressBar {
+		ProgressBar{ id: id; progress: ClampKitF64(progress, 0.0, 1.0) }
+	}
+
+	pub fun WithMeta(self, label: String, throughput: String, eta: String) -> ProgressBar {
+		var p = self
+		p.label = label
+		p.throughputText = throughput
+		p.etaText = eta
+		p
+	}
+
+	pub fun WithCancel(self, onCancel: () -> Unit) -> ProgressBar {
+		var p = self
+		p.cancellable = true
+		p.onCancel = .Some(onCancel)
+		p
+	}
+
+	pub fun PercentInt(self) -> I64 {
+		(ClampKitF64(self.progress, 0.0, 1.0) * 100.0 + 0.5) as I64
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let ratio = ClampKitF64(self.progress, 0.0, 1.0)
+		let fillColor = match self.tone {
+			.Neutral => d.textSecondary
+			_ => theme.PillFg(self.tone)
+		}
+		var metaRight = self.PercentInt().ToString() + "%"
+		if self.throughputText.Len() > 0 {
+			metaRight = metaRight + " | " + self.throughputText
+		}
+		if self.etaText.Len() > 0 {
+			metaRight = metaRight + " | ETA " + self.etaText
+		}
+		var header = gui.Div
+			.New()
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyBetween()
+			.WFull()
+			.Child(gui.Div.New().Text(self.label).TextSize(d.typography.sm).TextColor(d.textPrimary))
+			.Child(gui.Div.New().Text(metaRight).TextSize(d.typography.sm).TextColor(d.textSecondary))
+		let track = gui.Div
+			.New()
+			.Id(self.id + ":track")
+			.FlexRow()
+			.WFull()
+			.H(6.0)
+			.Rounded(3.0)
+			.Bg(d.controlBg)
+			.Clip()
+			.Child(gui.Div.New().W(self.width * ratio).H(6.0).Rounded(3.0).Bg(fillColor))
+		if self.cancellable {
+			var cancelBtn = Button.Ghost(self.id + ":cancel", "Cancel").WithSize(.Sm)
+			match self.onCancel {
+				.Some(cb) => cancelBtn = cancelBtn.OnClick(cb)
+				.None => {}
+			}
+			header = header.Child(cancelBtn.Render(theme))
+		}
+		gui.Div.New().Id(self.id).FlexCol().W(self.width).Gap(4.0).Child(header).Child(track)
+	}
+}

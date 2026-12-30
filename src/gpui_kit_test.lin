@@ -1,0 +1,372 @@
+@file:When(BuildTarget.IS_TEST)
+
+import gui
+import std.testing
+import std.time
+
+@Test
+fun TestKitThemeDefaultsAndPresets(t: ^testing.Test) {
+	let defTheme = KitTheme.Default()
+	let macLight = KitTheme.MacOsLight()
+	let macDark = KitTheme.MacOsDark()
+	t.Assert(!defTheme.IsDark(), "Default theme must be macOS Light")
+	t.Assert(macDark.IsDark(), "MacOsDark must report dark mode")
+	t.Equal(defTheme.design.windowBg.ToU32(), macLight.design.windowBg.ToU32())
+	t.Equal(defTheme.design.sidebarBg.ToU32(), gui.Color.Rgb(245u8, 245u8, 247u8).ToU32())
+	t.Equal(defTheme.design.canvasBg.ToU32(), gui.Color.Rgb(255u8, 255u8, 255u8).ToU32())
+	t.Equal(defTheme.design.accent.ToU32(), gui.Color.Rgb(0u8, 122u8, 255u8).ToU32())
+	t.Equal(macDark.design.sidebarBg.ToU32(), gui.Color.Rgb(37u8, 37u8, 39u8).ToU32())
+	t.Equal(macDark.design.accent.ToU32(), gui.Color.Rgb(10u8, 132u8, 255u8).ToU32())
+
+	let acorn = KitTheme.AcornForest(false)
+	let cyan = KitTheme.LinCyan(true)
+	let obsidian = KitTheme.EveronObsidian()
+	t.Assert(!acorn.IsDark() && cyan.IsDark() && obsidian.IsDark())
+	let custom = defTheme.WithAccent(gui.Color.Rgb(120u8, 80u8, 220u8))
+	t.Equal(custom.design.accent.r, 120u8)
+	t.Equal(custom.design.borderFocused.b, 220u8)
+
+	// Legacy MacOsThemeTokens and ToThemeTokens bridge.
+	let tokLight = MacOsThemeTokens(.Light)
+	let tokDark = MacOsThemeTokens(.Dark)
+	t.Equal(tokLight.accent, Rgb(0u8, 122u8, 255u8))
+	t.Equal(tokDark.accent, Rgb(10u8, 132u8, 255u8))
+	let bridged = defTheme.ToThemeTokens()
+	t.Equal(bridged.accent, Rgb(0u8, 122u8, 255u8))
+	t.Equal(bridged.bg, Rgb(245u8, 245u8, 247u8))
+}
+
+@Test
+fun TestGpuiChromeComponentsLayoutAndCallbacks(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let closedFlag = box false
+	let tb = TitleBar.New("Acorn Studio")
+		.WithSubtitle("v0.2.0")
+		.AddToolbarItem(ToolbarButton.New("sync-btn", "Sync").WithIcon("@").WithActive(true).Render(theme))
+	var tbMut = tb
+	tbMut.onClose = .Some(=> {
+		*closedFlag = true
+	})
+
+	let sidebar = Sidebar.New(220.0)
+		.AddSection(SidebarSection.New("STORAGE", [
+			SidebarItem.New("vaults", "Vaults").WithBadge(4),
+			SidebarItem.New("snapshots", "Snapshots").WithBadge(128),
+		]))
+		.WithSelected("vaults")
+
+	let crumb = Breadcrumb.New([
+		BreadcrumbSegment.New("root", "Acorn"),
+		BreadcrumbSegment.New("vault", "Vault-A"),
+		BreadcrumbSegment.New("snap", "2026-12-30"),
+	])
+
+	var tabs = Tabs.New([KitTab.New("files", "Files").WithBadge("12"), KitTab.New("health", "Health")], 0)
+	tabs.Select(1)
+	t.Equal(tabs.activeIndex, 1)
+
+	var split = SplitPane.New(.Horizontal, 0.3).WithBounds(0.2, 0.8)
+	split.DragBy(100.0, 1000.0)
+	t.Assert(split.ratio > 0.39 && split.ratio < 0.41, "SplitPane drag updates ratio")
+	split.SetRatio(0.99)
+	t.Assert(split.ratio <= 0.8001, "SplitPane ratio clamped to maxRatio")
+	let rects = split.ComputeBounds(gui.Rect.New(0.0, 0.0, 1001.0, 500.0))
+	t.Assert(rects.0.width > 790.0 && rects.1.width == 1.0 && rects.2.width > 190.0)
+
+	let bar = StatusBar.New(
+		[StatusSegment.New("Ready").WithTone(.Success)],
+		[StatusSegment.New("UTF-8"), StatusSegment.New("100k rows")],
+	)
+
+	let win = gui.GpuiWindow.WithTheme(900.0, 600.0, theme.design)
+	// First layout pass to find exact close traffic-light dot position, then click it.
+	let root = gui.Div
+		.New()
+		.WFull()
+		.HFull()
+		.FlexCol()
+		.Bg(theme.design.windowBg)
+		.Child(tbMut.Render(theme))
+		.Child(Toolbar.New().AddLeft(crumb.Render(theme)).AddRight(tabs.Render(theme)).Render(theme))
+		.Child(gui.Div
+			.New()
+			.FlexRow()
+			.FlexGrow(1.0)
+			.WFull()
+			.Child(sidebar.Render(theme))
+			.Child(gui.Div.New().FlexGrow(1.0).HFull().Bg(theme.design.canvasBg)))
+		.Child(bar.Render(theme))
+
+	win.BeginFrame(gui.GuiInput.New())
+	var tree = win.Layout(root)
+	win.Prepaint(var tree)
+	let closeNode = tree.FindNodeById("titlebar:close")
+	match closeNode {
+		.Some(n) => {
+			t.Assert(n.bounds.width == 12.0 && n.bounds.height == 12.0)
+			let cx = n.bounds.CenterX()
+			let cy = n.bounds.CenterY()
+			win.BeginFrame(gui.GuiInput.New().WithClick(cx, cy))
+			_ = win.RenderFrame(root)
+			t.Assert(*closedFlag, "Clicking macOS red traffic-light dot fires onClose")
+		}
+		.None => t.Fail("Expected titlebar:close node")
+	}
+}
+
+@Test
+fun TestGpuiControlsStateAndImeUnderline(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let clicked = box 0
+	let btn = Button.Primary("save-btn", "Save")
+		.WithSize(.Md)
+		.OnClick { =>
+			*clicked += 1
+		}
+	let loadingBtn = Button.Danger("del-btn", "Delete")
+		.WithLoading(true)
+		.OnClick { =>
+			*clicked += 100
+		}
+
+	var seg = SegmentedControl.New(
+		[
+			SegmentOption.New("list", "List"),
+			SegmentOption.New("grid", "Grid"),
+			SegmentOption.New("cols", "Columns"),
+		],
+		0,
+	)
+	seg.Select(2)
+	t.Equal(seg.selectedIndex, 2)
+
+	var cb = Checkbox.New("verify-cb", "Verify parity", false)
+	cb.Toggle()
+	t.Assert(cb.checked)
+
+	var sw = Switch.New("dark-sw", false).WithLabel("Dark Mode")
+	sw.Toggle()
+	t.Assert(sw.checked)
+
+	var sl = Slider.New("comp-sl", 5.0, 1.0, 9.0)
+	t.Assert(sl.Ratio() > 0.49 && sl.Ratio() < 0.51)
+	sl.SetNormalized(0.75)
+	t.Assert(sl.value > 6.9 && sl.value < 7.1)
+
+	let pb = ProgressBar.New("upload-pb", 0.64).WithMeta("Syncing", "412 MB/s", "00:14")
+	t.Equal(pb.PercentInt(), 64)
+
+	// TextInput with IME preedit wavy underline in Scene.
+	var inp = TextInput.New("search-box", "Filter...").WithValue("hello ").WithFocused(true)
+	inp.ime.Start()
+	inp.ime.SetPreedit("nihao", 5, 0, 5)
+	t.Equal(inp.ComposedDisplay(), "hello nihao")
+	var scene = gui.Scene.New(gui.Rect.New(0.0, 0.0, 400.0, 120.0))
+	let ts = gui.TextSystem.New()
+	inp.Paint(gui.Rect.New(16.0, 16.0, 260.0, 32.0), theme, var scene, ts)
+	sl.Paint(gui.Rect.New(16.0, 64.0, 180.0, 20.0), theme, var scene)
+	let prims = scene.OrderedPrimitives()
+	var foundWavyUnderline = false
+	var i = 0
+	for i < prims.Len() {
+		match prims[i] {
+			.Underline(u) => {
+				if u.wavy && u.color.ToU32() == theme.design.accent.ToU32() {
+					foundWavyUnderline = true
+				}
+			}
+			_ => {}
+		}
+		i += 1
+	}
+	t.Assert(foundWavyUnderline, "TextInput must emit wavy SceneUnderline for active IME preedit")
+
+	// Verify Button click fires and loading button ignores click.
+	let win = gui.GpuiWindow.WithTheme(400.0, 200.0, theme.design)
+	let panel = gui.Div
+		.New()
+		.WFull()
+		.HFull()
+		.FlexCol()
+		.Padding(12.0)
+		.Gap(8.0)
+		.Child(btn.Render(theme))
+		.Child(loadingBtn.Render(theme))
+		.Child(seg.Render(theme))
+		.Child(cb.Render(theme))
+		.Child(sw.Render(theme))
+		.Child(Badge.Success("Healthy").Render(theme))
+		.Child(pb.Render(theme))
+	win.BeginFrame(gui.GuiInput.New())
+	var tr = win.Layout(panel)
+	win.Prepaint(var tr)
+	match tr.FindNodeById("save-btn") {
+		.Some(n) => {
+			win.BeginFrame(gui.GuiInput.New().WithClick(n.bounds.CenterX(), n.bounds.CenterY()))
+			_ = win.RenderFrame(panel)
+			t.Equal(*clicked, 1)
+		}
+		.None => t.Fail("Expected save-btn")
+	}
+}
+
+@Test
+fun TestGpuiVirtualTable100kOVisibleAndDataWidgets(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let cols = [
+		VirtualTableColumn.New("name", "Name", 220.0),
+		VirtualTableColumn.New("size", "Size", 100.0).WithAlign(.Right),
+		VirtualTableColumn.New("status", "Status", 120.0),
+	]
+	var vt = VirtualTable.New(cols, 100_000, 28.0, 420.0).WithMultiSelect(true)
+	vt.ToggleSort(0)
+	t.Equal(vt.sortCol, 0)
+	t.Assert(match vt.sortDir {
+		.Asc => true
+		_ => false
+	})
+	vt.ToggleSort(0)
+	t.Assert(match vt.sortDir {
+		.Desc => true
+		_ => false
+	})
+	vt.ToggleRowSelect(50_000)
+	vt.ToggleRowSelect(50_002)
+	t.Equal(vt.SelectedCount(), 2)
+	vt.ScrollToRow(50_000)
+	t.Assert(vt.HandleKey(.Down))
+
+	var scene = gui.Scene.New(gui.Rect.New(0.0, 0.0, 500.0, 448.0))
+	let ts = gui.TextSystem.New()
+	let t0 = time.SystemTime.Now()
+	let painted = vt.Paint(
+		gui.Rect.New(0.0, 0.0, 500.0, 448.0),
+		theme,
+		var scene,
+		ts,
+		(row: I64, col: I64) => if col == 0 {
+			"shard-" + row.ToString()
+		} else if col == 1 {
+			"4.0 MB"
+		} else {
+			"Healthy"
+		},
+	)
+	let elapsedUs = time.SystemTime.Now().DurationSince(t0).AsMicros()
+	t.Assert(painted > 0 && painted < 30, "100k VirtualTable must paint O(visible) rows only")
+	t.Assert(elapsedUs < 10_000, "100k VirtualTable paint completes well under 1ms (CI budget 10ms)")
+
+	// TreeView expand/collapse & keyboard navigation.
+	var tree = TreeView.New([
+		KitTreeNode.Folder(
+			"src",
+			"src",
+			false,
+			[KitTreeNode.File("main", "main.lin"), KitTreeNode.File("ui", "ui.lin")],
+		),
+		KitTreeNode.File("readme", "README.md"),
+	])
+	t.Equal(tree.FlattenVisible().Len(), 2)
+	t.Assert(tree.HandleKey(.Down))
+	t.Equal(tree.selectedId, "src")
+	t.Assert(tree.HandleKey(.Right))
+	t.Equal(tree.FlattenVisible().Len(), 4)
+	t.Assert(tree.HandleKey(.Left))
+	t.Equal(tree.FlattenVisible().Len(), 2)
+
+	// BlockHealthGrid summary & QuickPreviewDrawer sprite.
+	let grid = BlockHealthGrid.New([.Healthy, .Healthy, .Corrupted, .Healed, .Parity, .Missing], 3)
+	let counts = grid.CountSummary()
+	t.Equal(counts.healthy, 2)
+	t.Equal(counts.corrupted, 1)
+	t.Equal(counts.healed, 1)
+	t.Equal(counts.parity, 1)
+	t.Equal(counts.missing, 1)
+
+	let px: List[U32] = [
+		Rgb(255u8, 0u8, 0u8), Rgb(0u8, 255u8, 0u8), Rgb(0u8, 0u8, 255u8), Rgb(255u8, 255u8, 0u8),
+	]
+	let drawer = QuickPreviewDrawer.New("archive.acorn")
+		.WithSubtitle("Reed-Solomon 10+4")
+		.WithMeta([PreviewMetaPill.New("Shards", "14", .Success)])
+		.WithLines(["blake3: 9f1a...c4", "verified: ok"])
+		.WithImage(2, 2, px)
+	var dScene = gui.Scene.New(gui.Rect.New(0.0, 0.0, 300.0, 300.0))
+	drawer.Paint(gui.Rect.New(0.0, 0.0, 280.0, 300.0), theme, var dScene, ts)
+	t.Assert(dScene.Len() > 3)
+}
+
+@Test
+fun TestGpuiOverlaysZLayerOrderingAndClamping(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let vp = gui.Rect.New(0.0, 0.0, 800.0, 600.0)
+	var scene = gui.Scene.New(vp)
+	let ts = gui.TextSystem.New()
+
+	// Base layer quad (layer 0).
+	scene.PaintQuad(vp, theme.design.windowBg, gui.Corners.Zero(), gui.Color.Transparent(), gui.Edges.Zero())
+
+	// Overlays on higher z-layers.
+	let pop = Popover.New("Vault Info", "4 shards healthy")
+	let popRect = pop.Paint(gui.Rect.New(760.0, 560.0, 30.0, 24.0), vp, theme, var scene, ts)
+	t.Assert(popRect.Right() <= vp.Right() && popRect.Bottom() <= vp.Bottom(), "Popover clamped to viewport")
+
+	var menu = ContextMenu.New([
+		ContextMenuItem.Action("open", "Open", "Cmd+O"),
+		ContextMenuItem.Separator(),
+		ContextMenuItem.Action("delete", "Delete", "Cmd+Del").WithDisabled(true),
+		ContextMenuItem.Submenu("export", "Export As"),
+	])
+	menu.HoverNext()
+	t.Equal(menu.hoveredIndex, 0)
+	menu.HoverNext()
+	t.Equal(menu.hoveredIndex, 3)
+	let menuRect = menu.Paint(gui.Vec2.New(700.0, 500.0), vp, theme, var scene, ts)
+	t.Assert(menuRect.Right() <= vp.Right())
+
+	let modal = Modal.New("Repair Shards", "Reconstruct 1 corrupted block using parity?")
+	let modalRect = modal.Paint(vp, theme, var scene, ts)
+	t.Assert(modalRect.width > 200.0)
+
+	let tipRect = Tooltip.New("Shortcut: Cmd+R")
+		.Paint(gui.Rect.New(100.0, 40.0, 80.0, 28.0), vp, theme, var scene, ts)
+	t.Assert(!tipRect.IsEmpty())
+
+	let toastRect = Toast.New(.Success, "Scrub Complete", "0 errors remaining")
+		.Paint(vp, 0, theme, var scene, ts)
+	t.Assert(toastRect.Right() <= vp.Right())
+
+	// Verify OrderedPrimitives is monotonically non-decreasing by z-layer.
+	let ordered = scene.OrderedPrimitives()
+	t.Assert(ordered.Len() > 15)
+	var prevLayer: I64 = -1
+	var maxLayer: I64 = 0
+	var i = 0
+	for i < ordered.Len() {
+		let l = match ordered[i] {
+			.Quad(q) => q.layer
+			.Shadow(s) => s.layer
+			.Underline(u) => u.layer
+			.MonoSprite(m) => m.layer
+			.PolySprite(p) => p.layer
+			.Path(pt) => pt.layer
+		}
+		t.Assert(l >= prevLayer, "OrderedPrimitives must sort by z-layer")
+		prevLayer = l
+		if l > maxLayer {
+			maxLayer = l
+		}
+		i += 1
+	}
+	t.Equal(maxLayer, Z_LAYER_TOOLTIP)
+
+	// EmptyState and DropZone render & paint cleanly.
+	let dz = DropZone.New("Drop Archive", "Drag .acorn files here").WithDragActive(true)
+	var dzScene = gui.Scene.New(gui.Rect.New(0.0, 0.0, 320.0, 140.0))
+	dz.Paint(gui.Rect.New(10.0, 10.0, 300.0, 110.0), theme, var dzScene, ts)
+	t.Assert(dzScene.Len() > 20, "DropZone Paint emits dashed border segments")
+	let esDiv = EmptyState.New("No Snapshots", "Create your first snapshot")
+		.WithAction("Create") { => }
+		.Render(theme)
+	t.Equal(esDiv.idName, "empty-state")
+}

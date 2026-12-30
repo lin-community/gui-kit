@@ -1,0 +1,340 @@
+//! Deterministic headless `SoftwareSurface` RGBA8888 rasterizer implementing `UiSurface`.
+//! 100% pure safe Lin (zero `unsafe`, zero FFI, zero OS dependency).
+
+/// Headless RGBA8888 software framebuffer implementing `UiSurface`.
+/// Supports safe bounds clamping, clip stack up to `MAX_CLIP_DEPTH`, alpha blending,
+/// 5×7 ASCII bitmap text, `BlitRgba`, and deterministic FNV-1a framebuffer hashing.
+pub struct SoftwareSurface {
+	width: I64
+	height: I64
+	pixels: List[U32]
+	clipStack: List[Rect]
+	activeClip: Rect
+}
+
+def SoftwareSurface {
+	/// Creates a zero-initialized `width × height` RGBA8888 software surface.
+	/// Clamps invalid dimensions safely to `0 × 0` and caps total pixels at `MAX_SURFACE_PIXELS`.
+	pub fun New(width: I64, height: I64) -> SoftwareSurface {
+		let w = if width <= 0 {
+			0
+		} else if width > MAX_SURFACE_DIM {
+			MAX_SURFACE_DIM
+		} else {
+			width
+		}
+		let h = if height <= 0 {
+			0
+		} else if height > MAX_SURFACE_DIM {
+			MAX_SURFACE_DIM
+		} else {
+			height
+		}
+		let ok = w > 0 && h > 0 && MAX_SURFACE_PIXELS / w >= h
+		let ew = if ok { w } else { 0 }
+		let eh = if ok { h } else { 0 }
+		let count = ew * eh
+		let pixels = List[U32].WithCapacity(count)
+		if count > 0 {
+			let zeros: Array[U32, 1024] = Array.Zero()
+			let zSlice = zeros[0..1024]
+			var rem = count
+			for rem >= 1024 {
+				pixels.AppendSlice(zSlice)
+				rem -= 1024
+			}
+			if rem > 0 {
+				pixels.AppendSlice(zeros[0..rem])
+			}
+		}
+		let full = NewRect(0, 0, ew, eh)
+		SoftwareSurface{
+			width: ew
+			height: eh
+			pixels: pixels
+			clipStack: List[Rect].WithCapacity(16)
+			activeClip: full
+		}
+	}
+
+	pub fun PixelAt(self, x: I64, y: I64) -> U32 {
+		if x < 0 || y < 0 || x >= self.width || y >= self.height {
+			return 0u32
+		}
+		self.pixels[y * self.width + x]
+	}
+
+	pub fun Pixels(self) -> Slice[U32] {
+		self.pixels.AsSlice()
+	}
+
+	pub fun ClipDepth(self) -> I64 {
+		self.clipStack.Len()
+	}
+
+	pub fun NonZeroPixelCount(self) -> I64 {
+		var count: I64 = 0
+		var i: I64 = 0
+		let n = self.pixels.Len()
+		for i < n {
+			if self.pixels[i] != 0u32 {
+				count += 1
+			}
+			i += 1
+		}
+		count
+	}
+
+	/// Returns a deterministic 64-bit FNV-1a hash of dimensions and all RGBA8888 pixels.
+	pub fun FramebufferHash64(self) -> U64 {
+		var h: U64 = 14695981039346656037u64
+		let p: U64 = 1099511628211u64
+		h = (h ^ (self.width as U64)) * p
+		h = (h ^ (self.height as U64)) * p
+		var i: I64 = 0
+		let n = self.pixels.Len()
+		for i < n {
+			h = (h ^ (self.pixels[i] as U64)) * p
+			i += 1
+		}
+		h
+	}
+
+	/// Blends a single pixel using an 8-bit glyph alpha coverage mask (`0..255`).
+	pub fun BlendGlyphPixel(var self, x: I64, y: I64, color: U32, coverage: U8) {
+		if coverage == 0u8 || !self.activeClip.Contains(x, y) {
+			return
+		}
+		let baseA = (color & 0xFFu32) as I64
+		let effA = (baseA * coverage as I64 + 127) / 255
+		if effA <= 0 {
+			return
+		}
+		let src = WithAlpha(color, (if effA > 255 { 255 } else { effA }) as U8)
+		let idx = y * self.width + x
+		if (src & 0xFFu32) == 255u32 {
+			self.pixels[idx] = src
+		} else {
+			self.pixels[idx] = BlendOver(self.pixels[idx], src)
+		}
+	}
+
+	fun PutPixelClipped(var self, x: I64, y: I64, color: U32) {
+		if !self.activeClip.Contains(x, y) {
+			return
+		}
+		let idx = y * self.width + x
+		if (color & 0xFFu32) == 255u32 {
+			self.pixels[idx] = color
+		} else {
+			self.pixels[idx] = BlendOver(self.pixels[idx], color)
+		}
+	}
+}
+
+def SoftwareSurface: UiSurface {
+	pub fun Width(self) -> I64 {
+		self.width
+	}
+
+	pub fun Height(self) -> I64 {
+		self.height
+	}
+
+	pub fun Clear(var self, color: U32) {
+		let n = self.pixels.Len()
+		if n <= 0 {
+			return
+		}
+		var tile: Array[U32, 1024] = Array.Zero()
+		let tileLen = if n < 1024 { n } else { 1024 }
+		if color != 0u32 {
+			var k: I64 = 0
+			for k + 4 <= tileLen {
+				tile[k] = color
+				tile[k + 1] = color
+				tile[k + 2] = color
+				tile[k + 3] = color
+				k += 4
+			}
+			for k < tileLen {
+				tile[k] = color
+				k += 1
+			}
+		}
+		self.pixels.Clear()
+		let chunk = tile[0..tileLen]
+		var rem = n
+		for rem >= tileLen {
+			self.pixels.AppendSlice(chunk)
+			rem -= tileLen
+		}
+		if rem > 0 {
+			self.pixels.AppendSlice(tile[0..rem])
+		}
+	}
+
+	pub fun PushClip(var self, rect: Rect) -> Bool {
+		if self.clipStack.Len() >= MAX_CLIP_DEPTH {
+			return false
+		}
+		self.clipStack.Push(self.activeClip)
+		self.activeClip = self.activeClip.Intersect(rect)
+		true
+	}
+
+	pub fun PopClip(var self) -> Bool {
+		let n = self.clipStack.Len()
+		if n == 0 {
+			return false
+		}
+		self.activeClip = self.clipStack[n - 1]
+		_ = self.clipStack.Pop()
+		true
+	}
+
+	pub fun FillRect(var self, rect: Rect, color: U32) {
+		if self.width == 0 || self.height == 0 || rect.IsEmpty() || self.activeClip.IsEmpty() {
+			return
+		}
+		let sa = color & 0xFFu32
+		if sa == 0u32 {
+			return
+		}
+		let clipped = rect.Intersect(self.activeClip)
+		if clipped.IsEmpty() {
+			return
+		}
+		let x0 = ClampCoord(clipped.x, self.width)
+		let y0 = ClampCoord(clipped.y, self.height)
+		let x1 = SafeEnd(clipped.x, clipped.w, self.width)
+		let y1 = SafeEnd(clipped.y, clipped.h, self.height)
+		if x1 <= x0 || y1 <= y0 {
+			return
+		}
+		let stride = self.width
+		if sa == 255u32 {
+			if x0 == 0 && x1 == stride && y0 == 0 && y1 == self.height {
+				self.Clear(color)
+				return
+			}
+			let px = self.pixels.AsSlice()
+			var y = y0
+			for y < y1 {
+				let rowOff = y * stride
+				var x = x0
+				for x1 - x >= 4 {
+					let idx = rowOff + x
+					px[idx] = color
+					px[idx + 1] = color
+					px[idx + 2] = color
+					px[idx + 3] = color
+					x += 4
+				}
+				for x < x1 {
+					px[rowOff + x] = color
+					x += 1
+				}
+				y += 1
+			}
+		} else {
+			let px = self.pixels.AsSlice()
+			let saI = sa as I64
+			let inv = 255 - saI
+			let srSa = ((color >> 24u32) & 0xFFu32) as I64 * saI + 128
+			let sgSa = ((color >> 16u32) & 0xFFu32) as I64 * saI + 128
+			let sbSa = ((color >> 8u32) & 0xFFu32) as I64 * saI + 128
+			var lastDst = px[y0 * stride + x0]
+			var lastOut = BlendOver(lastDst, color)
+			var y = y0
+			for y < y1 {
+				let rowOff = y * stride
+				var x = x0
+				for x < x1 {
+					let idx = rowOff + x
+					let d = px[idx]
+					if d == lastDst {
+						px[idx] = lastOut
+					} else {
+						let dr = ((d >> 24u32) & 0xFFu32) as I64
+						let dg = ((d >> 16u32) & 0xFFu32) as I64
+						let db = ((d >> 8u32) & 0xFFu32) as I64
+						let da = (d & 0xFFu32) as I64
+						let rt = srSa + dr * inv
+						let gt = sgSa + dg * inv
+						let bt = sbSa + db * inv
+						let at = da * inv + 128
+						let r = (rt + (rt >> 8)) >> 8
+						let g = (gt + (gt >> 8)) >> 8
+						let b = (bt + (bt >> 8)) >> 8
+						let a = saI + ((at + (at >> 8)) >> 8)
+						lastDst = d
+						lastOut = Rgba(r as U8, g as U8, b as U8, (if a > 255 { 255 } else { a }) as U8)
+						px[idx] = lastOut
+					}
+					x += 1
+				}
+				y += 1
+			}
+		}
+	}
+
+	pub fun StrokeRect(var self, rect: Rect, color: U32, thickness: I64) {
+		let t = if thickness < 1 { 1 } else { thickness }
+		if rect.IsEmpty() || self.activeClip.IsEmpty() {
+			return
+		}
+		self.FillRect(NewRect(rect.x, rect.y, rect.w, t), color)
+		if rect.h > t {
+			self.FillRect(NewRect(rect.x, rect.y + rect.h - t, rect.w, t), color)
+		}
+		if rect.h > t * 2 {
+			self.FillRect(NewRect(rect.x, rect.y + t, t, rect.h - t * 2), color)
+			if rect.w > t {
+				self.FillRect(NewRect(rect.x + rect.w - t, rect.y + t, t, rect.h - t * 2), color)
+			}
+		}
+	}
+
+	pub fun DrawLine(var self, x0: I64, y0: I64, x1: I64, y1: I64, color: U32) {
+		if self.width == 0 || self.height == 0 || self.activeClip.IsEmpty() || (color & 0xFFu32) == 0u32 {
+			return
+		}
+		// Clamp line endpoints safely to avoid huge Bresenham loops on adversarial coordinates.
+		var cx0 = ClampCoord(x0, self.width - 1)
+		var cy0 = ClampCoord(y0, self.height - 1)
+		let cx1 = ClampCoord(x1, self.width - 1)
+		let cy1 = ClampCoord(y1, self.height - 1)
+		let dx = if cx1 >= cx0 { cx1 - cx0 } else { cx0 - cx1 }
+		let dy = if cy1 >= cy0 { cy1 - cy0 } else { cy0 - cy1 }
+		let sx = if cx0 < cx1 { 1 } else { -1 }
+		let sy = if cy0 < cy1 { 1 } else { -1 }
+		var err = dx - dy
+		var steps: I64 = 0
+		let maxSteps = self.width + self.height + 2
+		for steps < maxSteps {
+			self.PutPixelClipped(cx0, cy0, color)
+			if cx0 == cx1 && cy0 == cy1 {
+				break
+			}
+			let e2 = err * 2
+			if e2 > -dy {
+				err -= dy
+				cx0 += sx
+			}
+			if e2 < dx {
+				err += dx
+				cy0 += sy
+			}
+			steps += 1
+		}
+	}
+
+	pub fun DrawText(var self, x: I64, y: I64, text: String, color: U32, scale: I64) {
+		self.DrawTextImpl(x, y, text, color, scale)
+	}
+
+	pub fun BlitRgba(var self, dst: Rect, srcW: I64, srcH: I64, srcPixels: Slice[U32]) {
+		self.BlitRgbaImpl(dst, srcW, srcH, srcPixels)
+	}
+}

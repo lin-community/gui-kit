@@ -1,0 +1,296 @@
+//! GPUI-Component `KitTheme` wrapping `gui.DesignTheme` with **macOS Native Crisp**
+//! as the default theme (`KitTheme.Default() == KitTheme.MacOsLight()`), plus Dark,
+//! Acorn Forest, Lin Cyan, Everon Obsidian presets and semantic widget color helpers.
+
+import gui
+
+fun DivBorderTop(d: gui.Div, width: F64, color: gui.Color) -> gui.Div {
+	var out = d
+	out.borderWidths.top = if width < 0.0 { 0.0 } else { width }
+	out.borderColor = color
+	out
+}
+
+fun DivBorderRight(d: gui.Div, width: F64, color: gui.Color) -> gui.Div {
+	var out = d
+	out.borderWidths.right = if width < 0.0 { 0.0 } else { width }
+	out.borderColor = color
+	out
+}
+
+fun DivBorderLeft(d: gui.Div, width: F64, color: gui.Color) -> gui.Div {
+	var out = d
+	out.borderWidths.left = if width < 0.0 { 0.0 } else { width }
+	out.borderColor = color
+	out
+}
+
+fun ClampKitF64(v: F64, lo: F64, hi: F64) -> F64 {
+	if !(v == v) {
+		return lo
+	}
+	if v < lo {
+		lo
+	} else if v > hi {
+		hi
+	} else {
+		v
+	}
+}
+
+fun MaxKitF64(a: F64, b: F64) -> F64 {
+	if a > b { a } else { b }
+}
+
+fun MinKitF64(a: F64, b: F64) -> F64 {
+	if a < b { a } else { b }
+}
+
+/// Converts a `gui-kit` packed RGBA8888 `U32` into `gui.Color`.
+pub fun KitColorFromU32(packed: U32) -> gui.Color {
+	gui.Color.Rgba(ColorR(packed), ColorG(packed), ColorB(packed), ColorA(packed))
+}
+
+/// Converts a `gui.Color` into a `gui-kit` packed RGBA8888 `U32`.
+pub fun KitColorToU32(c: gui.Color) -> U32 {
+	Rgba(c.r, c.g, c.b, c.a)
+}
+
+/// GPUI-Component desktop theme wrapping `gui.DesignTheme`.
+/// Defaults to **macOS Native Crisp Light** (`#F5F5F7` / `#FFFFFF` / `#007AFF`).
+pub struct KitTheme {
+	pub design: gui.DesignTheme
+}
+
+def KitTheme {
+	/// Default desktop theme: macOS Native Crisp Light (`gui.DesignTheme.MacOsLight()`).
+	pub fun Default() -> KitTheme {
+		KitTheme.MacOsLight()
+	}
+
+	/// Wraps any `gui.DesignTheme` into a `KitTheme`.
+	pub fun FromDesign(design: gui.DesignTheme) -> KitTheme {
+		KitTheme{ design: design }
+	}
+
+	/// macOS Native Crisp Light (`#F5F5F7` sidebar, `#FFFFFF` canvas, `#007AFF` accent).
+	pub fun MacOsLight() -> KitTheme {
+		KitTheme{ design: gui.DesignTheme.MacOsLight() }
+	}
+
+	/// macOS Native Graphite Dark (`#1E1E1E` window, `#252527` sidebar, `#0A84FF` accent).
+	pub fun MacOsDark() -> KitTheme {
+		KitTheme{ design: gui.DesignTheme.MacOsDark() }
+	}
+
+	/// Acorn Forest emerald preset built on the macOS Native Crisp geometry scale.
+	pub fun AcornForest(dark: Bool) -> KitTheme {
+		KitTheme{ design: gui.DesignTheme.AcornForest(dark) }
+	}
+
+	/// Lin Cyan preset built on the macOS Native Crisp geometry scale.
+	pub fun LinCyan(dark: Bool) -> KitTheme {
+		KitTheme{ design: gui.DesignTheme.LinCyan(dark) }
+	}
+
+	/// Everon Obsidian deep dark preset with slate surfaces and indigo accent.
+	pub fun EveronObsidian() -> KitTheme {
+		KitTheme{ design: gui.DesignTheme.EveronObsidian() }
+	}
+
+	/// Returns a copy of this theme with `accent` overridden (plus derived hover/active/selection shades).
+	pub fun WithAccent(self, c: gui.Color) -> KitTheme {
+		KitTheme{ design: self.design.WithAccent(c) }
+	}
+
+	/// Returns `true` when the underlying `DesignTheme` is in dark mode.
+	pub fun IsDark(self) -> Bool {
+		match self.design.mode {
+			.Dark => true
+			.Light => false
+		}
+	}
+
+	/// Bridges this `KitTheme` into legacy `UiSurface` `ThemeTokens`.
+	pub fun ToThemeTokens(self) -> ThemeTokens {
+		let d = self.design
+		let mode: ThemeMode = if self.IsDark() { .Dark } else { .Light }
+		ThemeTokens{
+			mode: mode
+			bg: KitColorToU32(d.windowBg)
+			surface: KitColorToU32(d.surfaceElevated)
+			surfaceAlt: KitColorToU32(d.rowAlt)
+			surfaceHover: KitColorToU32(d.controlHover)
+			border: KitColorToU32(d.borderStrong)
+			text: KitColorToU32(d.textPrimary)
+			textMuted: KitColorToU32(d.textSecondary)
+			accent: KitColorToU32(d.accent)
+			accentHover: KitColorToU32(d.accentHover)
+			accentText: KitColorToU32(d.textOnAccent)
+			success: KitColorToU32(d.success)
+			warning: KitColorToU32(d.warning)
+			danger: KitColorToU32(d.danger)
+			info: KitColorToU32(d.accent)
+			focusRing: KitColorToU32(d.borderFocused.WithAlpha(150u8))
+			scrim: KitColorToU32(d.surfaceOverlay)
+			radiusSm: d.radii.sm as I64
+			radiusMd: d.radii.md as I64
+			spaceXs: d.spacing.xs as I64
+			spaceSm: d.spacing.sm as I64
+			spaceMd: d.spacing.lg as I64
+			spaceLg: d.spacing.xl as I64
+			charW: 6
+			charH: 7
+			lineHeight: 16
+		}
+	}
+
+	/// macOS Close traffic-light red (`#FF5F57`).
+	pub fun TrafficCloseColor(self) -> gui.Color {
+		gui.Color.Rgb(255u8, 95u8, 87u8)
+	}
+
+	/// macOS Minimize traffic-light yellow (`#FEBC2E`).
+	pub fun TrafficMinimizeColor(self) -> gui.Color {
+		gui.Color.Rgb(254u8, 188u8, 46u8)
+	}
+
+	/// macOS Zoom traffic-light green (`#28C840`).
+	pub fun TrafficZoomColor(self) -> gui.Color {
+		gui.Color.Rgb(40u8, 200u8, 64u8)
+	}
+
+	pub fun SurfaceCardBg(self) -> gui.Color {
+		self.design.surfaceElevated
+	}
+
+	pub fun SurfaceCardBorder(self) -> gui.Color {
+		self.design.hairline
+	}
+
+	pub fun ButtonBg(self, variant: ButtonVariant, hovered: Bool, active: Bool, disabled: Bool) -> gui.Color {
+		let d = self.design
+		if disabled {
+			return match variant {
+				.Ghost => gui.Color.Transparent()
+				_ => d.controlBg
+			}
+		}
+		match variant {
+			.Primary => if active {
+				d.accentActive
+			} else if hovered {
+				d.accentHover
+			} else {
+				d.accent
+			}
+			.Secondary => if active {
+				d.controlActive
+			} else if hovered {
+				d.controlHover
+			} else {
+				d.surfaceElevated
+			}
+			.Ghost => if active {
+				d.controlActive
+			} else if hovered {
+				d.controlHover
+			} else {
+				gui.Color.Transparent()
+			}
+			.Danger => if active {
+				gui.Color.Lerp(d.danger, gui.Color.Black(), 0.22)
+			} else if hovered {
+				gui.Color.Lerp(d.danger, gui.Color.Black(), 0.12)
+			} else {
+				d.danger
+			}
+		}
+	}
+
+	pub fun ButtonFg(self, variant: ButtonVariant, disabled: Bool) -> gui.Color {
+		let d = self.design
+		if disabled {
+			return d.textDisabled
+		}
+		match variant {
+			.Primary => d.textOnAccent
+			.Danger => d.textOnAccent
+			.Secondary => d.textPrimary
+			.Ghost => d.textPrimary
+		}
+	}
+
+	pub fun RowBg(self, rowIndex: I64, selected: Bool, focused: Bool) -> gui.Color {
+		let d = self.design
+		if selected {
+			if focused {
+				d.selectionFocused
+			} else {
+				d.selectionUnfocused
+			}
+		} else if rowIndex % 2 == 1 {
+			d.rowAlt
+		} else {
+			d.canvasBg
+		}
+	}
+
+	pub fun RowFg(self, selected: Bool, focused: Bool) -> gui.Color {
+		let d = self.design
+		if selected {
+			if focused {
+				d.selectionFocusedText
+			} else {
+				d.selectionUnfocusedText
+			}
+		} else {
+			d.textPrimary
+		}
+	}
+
+	pub fun PillBg(self, tone: BadgeTone) -> gui.Color {
+		let d = self.design
+		match tone {
+			.Neutral => d.controlBg
+			.Accent => d.accentSubtle
+			.Success => d.successSubtle
+			.Warning => d.warningSubtle
+			.Danger => d.dangerSubtle
+			.Info => d.accentSubtle
+		}
+	}
+
+	pub fun PillFg(self, tone: BadgeTone) -> gui.Color {
+		let d = self.design
+		match tone {
+			.Neutral => d.textSecondary
+			.Accent => d.accent
+			.Success => d.success
+			.Warning => d.warning
+			.Danger => d.danger
+			.Info => d.accent
+		}
+	}
+
+	/// Styled macOS elevated surface card container (`surfaceElevated`, hairline border, `radii.md`, `shadowSm`).
+	pub fun SurfaceCard(self) -> gui.Div {
+		let d = self.design
+		gui.Div
+			.New()
+			.FlexCol()
+			.Bg(d.surfaceElevated)
+			.Rounded(d.radii.md)
+			.Border(1.0, d.hairline)
+			.Shadow(d.shadowSm)
+	}
+
+	/// Hairline 1px horizontal or vertical separator `Div`.
+	pub fun HairlineDivider(self, vertical: Bool) -> gui.Div {
+		if vertical {
+			gui.Div.New().W(1.0).HFull().Bg(self.design.hairline)
+		} else {
+			gui.Div.New().WFull().H(1.0).Bg(self.design.hairline)
+		}
+	}
+}

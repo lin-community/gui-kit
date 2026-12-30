@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  LIN_VERSION: "0.22.0-rc.1"
+  LIN_VERSION: "0.22.0-rc.2"
 
 jobs:
   check:
@@ -51,11 +51,35 @@ jobs:
       - name: Verify Lin version
         run: lin --version
 
+      - name: Hygiene gates (<= 600L, 0 TODO, 0 FFI)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in src/*.lin; do
+            lines=$(wc -l < "$f")
+            if [ "$lines" -gt 600 ]; then
+              echo "FAIL: $f has $lines lines (> 600)"
+              exit 1
+            fi
+          done
+          if grep -rnE '//[[:space:]]*TODO\b' src/; then
+            echo "FAIL: TODO comment found"
+            exit 1
+          fi
+          if grep -rnE 'import std\.ffi|@Extern|@Link' src/ --exclude='*_test.lin'; then
+            echo "FAIL: FFI symbol found in pure-Lin library"
+            exit 1
+          fi
+
       - name: Format check
         run: lin fmt --check .
 
-      - name: Static check (deny warnings)
-        run: lin check --deny-warnings .
+      - name: Static check (deny warnings + tests)
+        run: lin check --deny-warnings --include-tests .
+
+      - name: WASM target check (wasm32-wasi, deny warnings)
+        run: lin check --target wasm32-wasi --deny-warnings .
 
       - name: Run tests
         run: lin test --no-cache -v .

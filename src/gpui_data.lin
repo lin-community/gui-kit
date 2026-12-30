@@ -1,0 +1,510 @@
+//! High-density GPUI desktop data components built on `gui@0.3.0`:
+//! `VirtualTable` (backed directly by `gui.UniformListState`, `O(visible)` on 100k+ rows)
+//! and `TreeView` (depth-capped directory/node tree with keyboard navigation).
+
+import gui
+
+// --- 1. VirtualTable (built directly on gui.UniformListState) ---
+
+pub enum SortDirection {
+	None
+	Asc
+	Desc
+}
+
+/// Column definition for `VirtualTable`.
+pub struct VirtualTableColumn {
+	pub id: String
+	pub label: String
+	pub width: F64
+	pub sortable: Bool = true
+	pub align: gui.TextSystemAlign = .Left
+}
+
+def VirtualTableColumn {
+	pub fun New(id: String, label: String, width: F64) -> VirtualTableColumn {
+		VirtualTableColumn{ id: id; label: label; width: MaxKitF64(36.0, width) }
+	}
+
+	pub fun WithAlign(self, align: gui.TextSystemAlign) -> VirtualTableColumn {
+		var c = self
+		c.align = align
+		c
+	}
+}
+
+/// High-density desktop `VirtualTable` backed directly by `gui.UniformListState`.
+/// Supports sortable column headers (`^`/`v`), macOS focused `#007AFF` vs unfocused `#E5E5EA`
+/// row selection, alternating `#F9FAFB` rows, multi-select checkboxes, and `O(visible)` painting.
+pub struct VirtualTable {
+	pub columns: List[VirtualTableColumn]
+	pub listState: gui.UniformListState
+	pub sortCol: I64 = -1
+	pub sortDir: SortDirection = .None
+	pub focused: Bool = true
+	pub multiSelect: Bool = false
+	pub selectedRows: Map[I64, Bool]
+	pub selectedCount: I64 = 0
+	pub headerHeight: F64 = 28.0
+}
+
+def VirtualTable {
+	pub fun New(
+		columns: List[VirtualTableColumn],
+		totalRows: I64,
+		rowHeight: F64,
+		viewportHeight: F64,
+	) -> VirtualTable {
+		VirtualTable{
+			columns: columns
+			listState: gui.UniformListState.New(totalRows, MaxKitF64(18.0, rowHeight), viewportHeight)
+			selectedRows: Map.New()
+		}
+	}
+
+	pub fun WithMultiSelect(self, enabled: Bool) -> VirtualTable {
+		var vt = self
+		vt.multiSelect = enabled
+		vt
+	}
+
+	pub fun WithFocused(self, focused: Bool) -> VirtualTable {
+		var vt = self
+		vt.focused = focused
+		vt
+	}
+
+	pub fun ToggleSort(var self, colIdx: I64) {
+		if colIdx < 0 || colIdx >= self.columns.Len() || !self.columns[colIdx].sortable {
+			return
+		}
+		if self.sortCol != colIdx {
+			self.sortCol = colIdx
+			self.sortDir = .Asc
+		} else {
+			self.sortDir = match self.sortDir {
+				.None => .Asc
+				.Asc => .Desc
+				.Desc => .Asc
+			}
+		}
+	}
+
+	pub fun ToggleRowSelect(var self, rowIdx: I64) {
+		if rowIdx < 0 || rowIdx >= self.listState.totalItems {
+			return
+		}
+		let wasExplicit = match self.selectedRows.Get(rowIdx) {
+			.Some(v) => v
+			.None => false
+		}
+		if wasExplicit {
+			self.selectedRows.Set(rowIdx, false)
+			if self.selectedCount > 0 {
+				self.selectedCount -= 1
+			}
+		} else {
+			self.selectedRows.Set(rowIdx, true)
+			self.selectedCount += 1
+		}
+		self.listState.selectedIndex = rowIdx
+	}
+
+	pub fun ClearSelection(var self) {
+		self.selectedRows = Map.New()
+		self.selectedCount = 0
+		self.listState.selectedIndex = -1
+	}
+
+	pub fun IsRowSelected(self, rowIdx: I64) -> Bool {
+		if self.multiSelect {
+			match self.selectedRows.Get(rowIdx) {
+				.Some(v) => v
+				.None => rowIdx == self.listState.selectedIndex
+			}
+		} else {
+			rowIdx == self.listState.selectedIndex
+		}
+	}
+
+	pub fun SelectedCount(self) -> I64 {
+		if !self.multiSelect {
+			return if self.listState.selectedIndex >= 0 {
+				1
+			} else {
+				0
+			}
+		}
+		if self.selectedCount > 0 {
+			self.selectedCount
+		} else if self.listState.selectedIndex >= 0 {
+			1
+		} else {
+			0
+		}
+	}
+
+	pub fun ScrollBy(var self, deltaY: F64) {
+		self.listState.ScrollBy(deltaY)
+	}
+
+	pub fun ScrollToRow(var self, rowIdx: I64) {
+		self.listState.SelectAndScrollTo(rowIdx)
+	}
+
+	pub fun HandleKey(var self, key: gui.Key) -> Bool {
+		self.listState.HandleKey(key)
+	}
+
+	pub fun VisibleRange(self) -> struct(I64, I64) {
+		self.listState.VisibleRange()
+	}
+
+	/// Paints header + strictly `O(visible)` rows via `gui.UniformList.PaintUniformList`.
+	/// Returns the number of visible rows painted.
+	pub fun Paint(
+		self,
+		bounds: gui.Rect,
+		theme: KitTheme,
+		var scene: gui.Scene,
+		textSys: gui.TextSystem,
+		getCell: (I64, I64) -> String,
+	) -> I64 {
+		if bounds.IsEmpty() {
+			return 0
+		}
+		let d = theme.design
+		let hdrH = MinKitF64(bounds.height, MaxKitF64(22.0, self.headerHeight))
+		let headerRect = gui.Rect.New(bounds.x, bounds.y, bounds.width, hdrH)
+		scene.PaintQuad(headerRect, d.toolbarBg, gui.Corners.Zero(), d.hairline, gui.Edges.Bottom(1.0))
+
+		let checkColW = if self.multiSelect { 28.0 } else { 0.0 }
+		let hdrTextY = headerRect.y + MaxKitF64(0.0, (hdrH - d.typography.sm * 1.35) * 0.5)
+		var cx = bounds.x + checkColW
+		var ci = 0
+		for ci < self.columns.Len() {
+			let col = self.columns[ci]
+			let suffix = if ci == self.sortCol {
+				match self.sortDir {
+					.Asc => " ^"
+					.Desc => " v"
+					.None => ""
+				}
+			} else {
+				""
+			}
+			let cStyle = gui.TextRunStyle{
+				fontPx: d.typography.sm
+				color: if ci == self.sortCol {
+					d.textPrimary
+				} else {
+					d.textSecondary
+				}
+				align: col.align
+				wrapWidthPx: MaxKitF64(0.0, col.width - 12.0)
+				maxLines: 1
+				ellipsis: true
+			}
+			_ = textSys.PaintTextToScene(var scene, gui.Vec2.New(cx + 6.0, hdrTextY), col.label + suffix, cStyle)
+			cx += col.width
+			ci += 1
+		}
+		if self.multiSelect {
+			_ = textSys.PaintTextToScene(
+				var scene,
+				gui.Vec2.New(bounds.x + 8.0, hdrTextY),
+				"[]",
+				gui.TextRunStyle{ fontPx: d.typography.sm; color: d.textSecondary },
+			)
+		}
+
+		let bodyRect = gui.Rect.New(bounds.x, bounds.y + hdrH, bounds.width, MaxKitF64(0.0, bounds.height - hdrH))
+		if bodyRect.IsEmpty() {
+			return 0
+		}
+		scene.PaintQuad(bodyRect, d.canvasBg, gui.Corners.Zero(), gui.Color.Transparent(), gui.Edges.Zero())
+		let ulist = gui.UniformList.New(bodyRect, self.listState)
+		let cols = self.columns
+		let multi = self.multiSelect
+		let focused = self.focused
+		let selMap = self.selectedRows
+		let selIdx = self.listState.selectedIndex
+		ulist.PaintUniformList(var scene, (rowIdx: I64, rowRect: gui.Rect, _: Bool, var sc: gui.Scene) => {
+			let selected = if multi {
+				match selMap.Get(rowIdx) {
+					.Some(v) => v
+					.None => rowIdx == selIdx
+				}
+			} else {
+				rowIdx == selIdx
+			}
+			let rowBg = theme.RowBg(rowIdx, selected, focused)
+			let rowFg = theme.RowFg(selected, focused)
+			let radii = if selected {
+				gui.Corners.All(d.radii.sm)
+			} else {
+				gui.Corners.Zero()
+			}
+			let paintRect = if selected {
+				rowRect.Inset(gui.EdgeInsets.Symmetric(4.0, 1.0))
+			} else {
+				rowRect
+			}
+			sc.InsertQuad(gui.SceneQuad{ bounds: paintRect; background: rowBg; cornerRadii: radii })
+			if multi {
+				let cbRect = gui.Rect.New(rowRect.x + 8.0, rowRect.y + (rowRect.height - 12.0) * 0.5, 12.0, 12.0)
+				let cbBg = if selected {
+					if focused { d.textOnAccent } else { d.accent }
+				} else {
+					d.inputBg
+				}
+				sc.PaintQuad(cbRect, cbBg, gui.Corners.All(3.0), d.borderStrong, gui.Edges.All(1.0))
+			}
+			let ty = rowRect.y + MaxKitF64(0.0, (rowRect.height - d.typography.body * 1.35) * 0.5)
+			var cellX = rowRect.x + checkColW
+			var k = 0
+			for k < cols.Len() {
+				let col = cols[k]
+				let txt = getCell(rowIdx, k)
+				if txt.Len() > 0 {
+					let st = gui.TextRunStyle{
+						fontPx: d.typography.body
+						color: rowFg
+						align: col.align
+						wrapWidthPx: MaxKitF64(0.0, col.width - 12.0)
+						maxLines: 1
+						ellipsis: true
+					}
+					_ = textSys.PaintTextToScene(var sc, gui.Vec2.New(cellX + 6.0, ty), txt, st)
+				}
+				cellX += col.width
+				k += 1
+			}
+		})
+	}
+}
+
+// --- 2. TreeView (depth-capped directory/node tree with keyboard nav) ---
+
+/// Node inside a GPUI `TreeView`.
+pub struct KitTreeNode {
+	pub id: String
+	pub label: String
+	pub isFolder: Bool = false
+	pub expanded: Bool = false
+	pub children: List[KitTreeNode] = []
+}
+
+def KitTreeNode {
+	pub fun File(id: String, label: String) -> KitTreeNode {
+		KitTreeNode{ id: id; label: label; isFolder: false }
+	}
+
+	pub fun Folder(id: String, label: String, expanded: Bool, children: List[KitTreeNode]) -> KitTreeNode {
+		KitTreeNode{
+			id: id
+			label: label
+			isFolder: true
+			expanded: expanded
+			children: children
+		}
+	}
+}
+
+/// Flattened visible row produced by `TreeView.FlattenVisible()`.
+pub struct TreeRowView {
+	pub id: String
+	pub label: String
+	pub depth: I64
+	pub isFolder: Bool
+	pub expanded: Bool
+	pub selected: Bool
+}
+
+fun FlattenTreeRec(node: KitTreeNode, depth: I64, maxDepth: I64, selectedId: String, var out: List[TreeRowView]) {
+	if depth >= maxDepth {
+		return
+	}
+	out.Push(TreeRowView{
+		id: node.id
+		label: node.label
+		depth: depth
+		isFolder: node.isFolder || node.children.Len() > 0
+		expanded: node.expanded
+		selected: node.id == selectedId
+	})
+	if node.expanded && node.children.Len() > 0 {
+		var i = 0
+		for i < node.children.Len() {
+			FlattenTreeRec(node.children[i], depth + 1, maxDepth, selectedId, var out)
+			i += 1
+		}
+	}
+}
+
+fun ToggleExpandRec(var nodes: List[KitTreeNode], targetId: String, depth: I64, maxDepth: I64) -> Bool {
+	if depth >= maxDepth {
+		return false
+	}
+	var i = 0
+	for i < nodes.Len() {
+		var n = nodes[i]
+		if n.id == targetId {
+			if n.isFolder || n.children.Len() > 0 {
+				n.expanded = !n.expanded
+				nodes[i] = n
+				return true
+			}
+			return false
+		}
+		if n.children.Len() > 0 {
+			var kids = n.children
+			if ToggleExpandRec(var kids, targetId, depth + 1, maxDepth) {
+				n.children = kids
+				nodes[i] = n
+				return true
+			}
+		}
+		i += 1
+	}
+	false
+}
+
+/// Depth-capped macOS directory/node tree with expand/collapse chevrons and keyboard navigation.
+pub struct TreeView {
+	pub id: String = "tree-view"
+	pub roots: List[KitTreeNode] = []
+	pub selectedId: String = ""
+	pub maxDepth: I64 = 32
+	pub rowHeight: F64 = 26.0
+	pub focused: Bool = true
+}
+
+def TreeView {
+	pub fun New(roots: List[KitTreeNode]) -> TreeView {
+		TreeView{ roots: roots }
+	}
+
+	pub fun EffectiveMaxDepth(self) -> I64 {
+		if self.maxDepth < 1 {
+			1
+		} else if self.maxDepth > HARD_TREE_MAX_DEPTH {
+			HARD_TREE_MAX_DEPTH
+		} else {
+			self.maxDepth
+		}
+	}
+
+	pub fun FlattenVisible(self) -> List[TreeRowView] {
+		var out: List[TreeRowView] = []
+		let cap = self.EffectiveMaxDepth()
+		var i = 0
+		for i < self.roots.Len() {
+			FlattenTreeRec(self.roots[i], 0, cap, self.selectedId, var out)
+			i += 1
+		}
+		out
+	}
+
+	pub fun ToggleExpand(var self, id: String) -> Bool {
+		ToggleExpandRec(var self.roots, id, 0, self.EffectiveMaxDepth())
+	}
+
+	pub fun HandleKey(var self, key: gui.Key) -> Bool {
+		let rows = self.FlattenVisible()
+		if rows.Len() == 0 {
+			return false
+		}
+		var cur = -1
+		var i = 0
+		for i < rows.Len() {
+			if rows[i].id == self.selectedId {
+				cur = i
+				break
+			}
+			i += 1
+		}
+		match key {
+			.Down => {
+				let next = if cur < 0 {
+					0
+				} else if cur + 1 < rows.Len() {
+					cur + 1
+				} else {
+					rows.Len() - 1
+				}
+				self.selectedId = rows[next].id
+				true
+			}
+			.Up => {
+				let prev = if cur < 0 {
+					rows.Len() - 1
+				} else if cur > 0 {
+					cur - 1
+				} else {
+					0
+				}
+				self.selectedId = rows[prev].id
+				true
+			}
+			.Right => if cur >= 0 && rows[cur].isFolder && !rows[cur].expanded {
+				self.ToggleExpand(rows[cur].id)
+			} else {
+				false
+			}
+			.Left => if cur >= 0 && rows[cur].isFolder && rows[cur].expanded {
+				self.ToggleExpand(rows[cur].id)
+			} else {
+				false
+			}
+			.Enter => if cur >= 0 && rows[cur].isFolder {
+				self.ToggleExpand(rows[cur].id)
+			} else {
+				false
+			}
+			_ => false
+		}
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let rows = self.FlattenVisible()
+		var col = gui.Div.New().Id(self.id).FlexCol().WFull().Padding(4.0).Gap(1.0).Bg(d.canvasBg)
+		var i = 0
+		for i < rows.Len() {
+			let r = rows[i]
+			let chevron = if r.isFolder {
+				if r.expanded { "v [D] " } else { "> [D] " }
+			} else {
+				"  [F] "
+			}
+			let rowBg = if r.selected {
+				if self.focused {
+					d.selectionFocused
+				} else {
+					d.selectionUnfocused
+				}
+			} else {
+				gui.Color.Transparent()
+			}
+			let indent = 6.0 + r.depth as F64 * 14.0
+			col = col.Child(gui.Div
+				.New()
+				.Id(self.id + ":node:" + r.id)
+				.FlexRow()
+				.ItemsCenter()
+				.WFull()
+				.H(self.rowHeight)
+				.PaddingInsets(gui.EdgeInsets.New(0.0, 8.0, 0.0, indent))
+				.Rounded(d.radii.sm)
+				.Bg(rowBg)
+				.HoverBg(if r.selected { rowBg } else { d.controlHover })
+				.Text(chevron + r.label)
+				.TextSize(d.typography.body)
+				.TextColor(theme.RowFg(r.selected, self.focused))
+				.Focusable("TreeView"))
+			i += 1
+		}
+		col
+	}
+}

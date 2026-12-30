@@ -1,0 +1,205 @@
+@file:When(BuildTarget.IS_TEST)
+
+import gui
+import std.testing
+
+fun BuildCompositeDesktopScene(theme: KitTheme, includeOverlays: Bool) -> gui.Scene {
+	let w = 800.0
+	let h = 520.0
+	let vp = gui.Rect.New(0.0, 0.0, w, h)
+	let win = gui.GpuiWindow.WithTheme(w, h, theme.design)
+	let tb = TitleBar.New("Acorn Vault")
+		.WithSubtitle("macOS Native Crisp")
+		.AddToolbarItem(Button.Primary("new-btn", "New").WithSize(.Sm).Render(theme))
+
+	let sidebar = Sidebar.New(180.0)
+		.AddSection(SidebarSection.New("LIBRARY", [
+			SidebarItem.New("all", "All Files").WithBadge(100),
+			SidebarItem.New("health", "Parity Health").WithBadge(4),
+		]))
+		.WithSelected("all")
+
+	let crumb = Breadcrumb.New([BreadcrumbSegment.New("home", "Vaults"), BreadcrumbSegment.New("prod", "Production")])
+
+	let statusBar = StatusBar.New(
+		[StatusSegment.New("RS(10,4) Healthy").WithTone(.Success)],
+		[StatusSegment.New("100,000 objects")],
+	)
+
+	let root = gui.Div
+		.New()
+		.WFull()
+		.HFull()
+		.FlexCol()
+		.Bg(theme.design.windowBg)
+		.Child(tb.Render(theme))
+		.Child(gui.Div
+			.New()
+			.FlexRow()
+			.FlexGrow(1.0)
+			.WFull()
+			.Child(sidebar.Render(theme))
+			.Child(gui.Div
+				.New()
+				.FlexCol()
+				.FlexGrow(1.0)
+				.HFull()
+				.Bg(theme.design.canvasBg)
+				.Child(crumb.Render(theme))))
+		.Child(statusBar.Render(theme))
+
+	win.BeginFrame(gui.GuiInput.New())
+	var scene = win.RenderFrame(root)
+	let ts = win.TextSystem()
+
+	// Paint VirtualTable into center canvas region.
+	let cols = [
+		VirtualTableColumn.New("name", "Object", 180.0),
+		VirtualTableColumn.New("size", "Size", 80.0),
+		VirtualTableColumn.New("state", "State", 80.0),
+	]
+	var vt = VirtualTable.New(cols, 100_000, 28.0, 220.0)
+	vt.ToggleSort(0)
+	vt.ScrollToRow(1)
+	_ = vt.Paint(gui.Rect.New(180.0, 68.0, 380.0, 248.0), theme, var scene, ts, (r: I64, c: I64) => if c == 0 {
+		"obj-" + r.ToString()
+	} else if c == 1 {
+		"128 KB"
+	} else {
+		"OK"
+	})
+
+	// Paint BlockHealthGrid below the VirtualTable.
+	let health = BlockHealthGrid.New([.Healthy, .Healthy, .Healthy, .Healthy, .Corrupted, .Healed, .Parity, .Parity], 8)
+	_ = health.Paint(gui.Rect.New(192.0, 330.0, 360.0, 60.0), theme, var scene)
+
+	// Paint QuickPreviewDrawer on the right with a small RGBA sprite.
+	let spritePx: List[U32] = [
+		Rgb(40u8, 205u8, 65u8), Rgb(0u8, 122u8, 255u8), Rgb(255u8, 159u8, 10u8),
+		Rgb(255u8, 59u8, 48u8),
+	]
+	let drawer = QuickPreviewDrawer.New("obj-1.bin")
+		.WithLines(["size: 128 KB", "codec: zstd"])
+		.WithImage(2, 2, spritePx)
+	drawer.Paint(gui.Rect.New(560.0, 40.0, 240.0, 456.0), theme, var scene, ts)
+
+	if includeOverlays {
+		let menu = ContextMenu.New([
+			ContextMenuItem.Action("open", "Inspect", "Cmd+I"),
+			ContextMenuItem.Action("heal", "Heal Block", "Cmd+H"),
+			ContextMenuItem.Separator(),
+			ContextMenuItem.Submenu("export", "Export"),
+		]).WithHovered(0)
+		_ = menu.Paint(gui.Vec2.New(240.0, 120.0), vp, theme, var scene, ts)
+
+		let modal = Modal.New("Confirm Repair", "Heal corrupted shard #4 from Reed-Solomon parity?")
+			.WithSize(360.0, 180.0)
+		_ = modal.Paint(vp, theme, var scene, ts)
+	}
+	scene
+}
+
+@Test
+fun TestHeadlessRenderMacOsLightCompositeAndTrafficLights(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let scene = BuildCompositeDesktopScene(theme, false)
+	let renderer = gui.SceneSoftwareRenderer.New()
+	var surf = gui.SoftwareSurface.NewFilled(800, 520, theme.design.windowBg)
+	renderer.RenderScene(scene, .None, var surf)
+
+	// Traffic-light red dot center: TitleBar Px(12), H(40), dot 12x12 centered vertically -> (18, 20).
+	let redPx = surf.GetPixel(18, 20)
+	t.Equal(redPx.r, 255u8)
+	t.Equal(redPx.g, 95u8)
+	t.Equal(redPx.b, 87u8)
+
+	// Yellow dot: 12 + 12 + 8 + 6 = 38, y = 20.
+	let yellowPx = surf.GetPixel(38, 20)
+	t.Equal(yellowPx.r, 254u8)
+	t.Equal(yellowPx.g, 188u8)
+	t.Equal(yellowPx.b, 46u8)
+
+	// Green dot: 12 + 24 + 16 + 6 = 58, y = 20.
+	let greenPx = surf.GetPixel(58, 20)
+	t.Equal(greenPx.r, 40u8)
+	t.Equal(greenPx.g, 200u8)
+	t.Equal(greenPx.b, 64u8)
+
+	// Sidebar lower blank area should match macOS Light sidebarBg (#F5F5F7).
+	let sbPx = surf.GetPixel(90, 420)
+	t.Equal(sbPx.r, 245u8)
+	t.Equal(sbPx.g, 245u8)
+	t.Equal(sbPx.b, 247u8)
+
+	// Focused selected VirtualTable row 1 (y = 68 + 28 header + 28 row0 + 14 mid = 138, x = 520 far right of row) -> #007AFF.
+	let selPx = surf.GetPixel(520, 138)
+	t.Equal(selPx.r, 0u8)
+	t.Equal(selPx.g, 122u8)
+	t.Equal(selPx.b, 255u8)
+
+	// BlockHealthGrid cell 0 (Healthy green #28CD41) at (198, 336).
+	let healthyPx = surf.GetPixel(198, 336)
+	t.Equal(healthyPx.r, 40u8)
+	t.Equal(healthyPx.g, 205u8)
+	t.Equal(healthyPx.b, 65u8)
+
+	// BlockHealthGrid cell 4 (Corrupted red #FF3B30) at x = 192 + 4 * 15 + 6 = 258, y = 336.
+	let corruptPx = surf.GetPixel(258, 336)
+	t.Equal(corruptPx.r, 255u8)
+	t.Equal(corruptPx.g, 59u8)
+	t.Equal(corruptPx.b, 48u8)
+}
+
+@Test
+fun TestHeadlessRenderOverlayZOrderShadowDarkModeAndDirtyRect(t: ^testing.Test) {
+	let light = KitTheme.Default()
+	let dark = KitTheme.MacOsDark()
+	let renderer = gui.SceneSoftwareRenderer.New()
+
+	let lightBase = BuildCompositeDesktopScene(light, false)
+	let lightOverlay = BuildCompositeDesktopScene(light, true)
+	var surfBase = gui.SoftwareSurface.NewFilled(800, 520, light.design.windowBg)
+	var surfOverlay = gui.SoftwareSurface.NewFilled(800, 520, light.design.windowBg)
+	renderer.RenderScene(lightBase, .None, var surfBase)
+	renderer.RenderScene(lightOverlay, .None, var surfOverlay)
+
+	// Modal backdrop scrim darkens sidebar outside the modal card.
+	let beforeScrim = surfBase.GetPixel(90, 420)
+	let afterScrim = surfOverlay.GetPixel(90, 420)
+	t.Assert(afterScrim.r < beforeScrim.r, "Modal scrim must darken background pixels")
+
+	// Modal card center (400, 260) renders elevated white surface above underlying table/context menu.
+	let modalCenter = surfOverlay.GetPixel(400, 280)
+	t.Equal(modalCenter.r, 255u8)
+	t.Equal(modalCenter.g, 255u8)
+	t.Equal(modalCenter.b, 255u8)
+
+	// macOS Dark composite verification (#252527 sidebar, #0A84FF focused row).
+	let darkScene = BuildCompositeDesktopScene(dark, false)
+	var surfDark = gui.SoftwareSurface.NewFilled(800, 520, dark.design.windowBg)
+	renderer.RenderScene(darkScene, .None, var surfDark)
+	let darkSb = surfDark.GetPixel(90, 420)
+	t.Equal(darkSb.r, 37u8)
+	t.Equal(darkSb.g, 37u8)
+	t.Equal(darkSb.b, 39u8)
+	let darkSel = surfDark.GetPixel(520, 138)
+	t.Equal(darkSel.r, 10u8)
+	t.Equal(darkSel.g, 132u8)
+	t.Equal(darkSel.b, 255u8)
+
+	// Dirty-rect partial redraw: repaint only a small patch on top of surfBase; outside pixels stay untouched.
+	let sentinelBefore = surfBase.GetPixelU32(18, 20)
+	let area = renderer.RenderSceneDirty(
+		darkScene,
+		.None,
+		dark.design.windowBg,
+		gui.Rect.New(500.0, 125.0, 40.0, 30.0),
+		var surfBase,
+	)
+	t.Assert(area > 0)
+	t.Equal(surfBase.GetPixelU32(18, 20), sentinelBefore)
+	let patched = surfBase.GetPixel(520, 138)
+	t.Equal(patched.r, 10u8)
+	t.Equal(patched.g, 132u8)
+	t.Equal(patched.b, 255u8)
+}

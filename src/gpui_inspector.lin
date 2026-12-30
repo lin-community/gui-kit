@@ -1,0 +1,320 @@
+//! GPUI-Component inspector & storage diagnostics built on `gui@0.3.0`:
+//! `QuickPreviewDrawer` (text/code + `ScenePolychromeSprite`) and `BlockHealthGrid`
+//! (Reed-Solomon / storage block heatmap cells ready for `acorn-desktop`).
+
+import gui
+
+// --- 1. QuickPreviewDrawer (macOS right-side inspector / preview panel) ---
+
+pub struct PreviewMetaPill {
+	pub key: String
+	pub value: String
+	pub tone: BadgeTone = .Neutral
+}
+
+def PreviewMetaPill {
+	pub fun New(key: String, value: String, tone: BadgeTone) -> PreviewMetaPill {
+		PreviewMetaPill{ key: key; value: value; tone: tone }
+	}
+}
+
+/// macOS right-side inspector/preview panel with header, metadata pills, text/code lines,
+/// optional RGBA image sprite slot (`ScenePolychromeSprite`), and close button.
+pub struct QuickPreviewDrawer {
+	pub id: String = "quick-preview"
+	pub open: Bool = true
+	pub width: F64 = 280.0
+	pub title: String = ""
+	pub subtitle: String = ""
+	pub metaPills: List[PreviewMetaPill] = []
+	pub lines: List[String] = []
+	pub imageWidth: I64 = 0
+	pub imageHeight: I64 = 0
+	pub imagePixels: List[U32] = []
+	pub onClose: ?(() -> Unit) = .None
+}
+
+def QuickPreviewDrawer {
+	pub fun New(title: String) -> QuickPreviewDrawer {
+		QuickPreviewDrawer{ title: title }
+	}
+
+	pub fun WithSubtitle(self, subtitle: String) -> QuickPreviewDrawer {
+		var q = self
+		q.subtitle = subtitle
+		q
+	}
+
+	pub fun WithMeta(self, pills: List[PreviewMetaPill]) -> QuickPreviewDrawer {
+		var q = self
+		q.metaPills = pills
+		q
+	}
+
+	pub fun WithLines(self, lines: List[String]) -> QuickPreviewDrawer {
+		var q = self
+		q.lines = lines
+		q
+	}
+
+	pub fun WithImage(self, width: I64, height: I64, pixels: List[U32]) -> QuickPreviewDrawer {
+		var q = self
+		q.imageWidth = width
+		q.imageHeight = height
+		q.imagePixels = pixels
+		q
+	}
+
+	pub fun OnClose(self, cb: () -> Unit) -> QuickPreviewDrawer {
+		var q = self
+		q.onClose = .Some(cb)
+		q
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		if !self.open {
+			return gui.Div.New().Id(self.id + ":closed").W(0.0).H(0.0)
+		}
+		let d = theme.design
+		var closeBtn = gui.Div
+			.New()
+			.Id(self.id + ":close")
+			.W(22.0)
+			.H(22.0)
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyCenter()
+			.Rounded(d.radii.xs)
+			.HoverBg(d.controlHover)
+			.Text("x")
+			.TextSize(d.typography.body)
+			.TextColor(d.textSecondary)
+			.Focusable("QuickPreview")
+		match self.onClose {
+			.Some(cb) => closeBtn = closeBtn.OnClick(cb)
+			.None => {}
+		}
+		let header = gui.Div
+			.New()
+			.FlexRow()
+			.ItemsCenter()
+			.JustifyBetween()
+			.WFull()
+			.Padding(12.0)
+			.BorderB(1.0, d.hairline)
+			.Child(gui.Div
+				.New()
+				.FlexCol()
+				.Gap(2.0)
+				.Child(gui.Div.New().Text(self.title).TextSize(d.typography.title).TextColor(d.textPrimary))
+				.Child(gui.Div
+					.New()
+					.Text(self.subtitle)
+					.TextSize(d.typography.sm)
+					.TextColor(d.textSecondary)))
+			.Child(closeBtn)
+		var pillsRow = gui.Div.New().FlexRow().ItemsCenter().Gap(6.0).Px(12.0).Py(8.0)
+		var i = 0
+		for i < self.metaPills.Len() {
+			let p = self.metaPills[i]
+			let lbl = if p.key.Len() > 0 {
+				p.key + ": " + p.value
+			} else {
+				p.value
+			}
+			pillsRow = pillsRow.Child(Badge.New(lbl, p.tone).Render(theme))
+			i += 1
+		}
+		var body = gui.Div.New().FlexCol().WFull().Px(12.0).Py(6.0).Gap(4.0)
+		i = 0
+		for i < self.lines.Len() {
+			body = body.Child(gui.Div
+				.New()
+				.WFull()
+				.Text(self.lines[i])
+				.TextSize(d.typography.mono)
+				.TextColor(d.textPrimary))
+			i += 1
+		}
+		DivBorderLeft(
+			gui.Div
+				.New()
+				.Id(self.id)
+				.FlexCol()
+				.W(self.width)
+				.HFull()
+				.Bg(d.surfaceElevated)
+				.Clip()
+				.Child(header)
+				.Child(pillsRow)
+				.Child(body),
+			1.0,
+			d.hairline,
+		)
+	}
+
+	/// Paints the preview drawer into `scene`, including an RGBA `ScenePolychromeSprite` when present.
+	pub fun Paint(self, bounds: gui.Rect, theme: KitTheme, var scene: gui.Scene, textSys: gui.TextSystem) {
+		if !self.open || bounds.IsEmpty() {
+			return
+		}
+		let d = theme.design
+		scene.PaintQuad(bounds, d.surfaceElevated, gui.Corners.Zero(), d.hairline, gui.Edges.Left(1.0))
+		scene.PushClip(bounds)
+		_ = textSys.PaintTextToScene(
+			var scene,
+			gui.Vec2.New(bounds.x + 12.0, bounds.y + 12.0),
+			self.title,
+			gui.TextRunStyle{ fontPx: d.typography.title; color: d.textPrimary },
+		)
+		var cursorY = bounds.y + 38.0
+		if self.imageWidth > 0 && self.imageHeight > 0 &&
+				self.imagePixels.Len() >= self.imageWidth * self.imageHeight {
+			let imgW = MinKitF64(bounds.width - 24.0, self.imageWidth as F64)
+			let imgH = MinKitF64(140.0, self.imageHeight as F64)
+			scene.InsertPolychromeSprite(gui.ScenePolychromeSprite{
+				bounds: gui.Rect.New(bounds.x + 12.0, cursorY, imgW, imgH)
+				cornerRadii: gui.Corners.All(d.radii.sm)
+				textureWidth: self.imageWidth
+				textureHeight: self.imageHeight
+				pixels: self.imagePixels
+			})
+			cursorY += imgH + 10.0
+		}
+		var i = 0
+		for i < self.lines.Len() && cursorY < bounds.Bottom() - 12.0 {
+			_ = textSys.PaintTextToScene(
+				var scene,
+				gui.Vec2.New(bounds.x + 12.0, cursorY),
+				self.lines[i],
+				gui.TextRunStyle{ fontPx: d.typography.mono; color: d.textSecondary },
+			)
+			cursorY += d.typography.mono * 1.45
+			i += 1
+		}
+		scene.PopClip()
+	}
+}
+
+// --- 2. BlockHealthGrid (Reed-Solomon / storage block heatmap for acorn-desktop) ---
+
+pub enum BlockHealthStatus {
+	Healthy
+	Corrupted
+	Healed
+	Parity
+	Missing
+}
+
+pub struct BlockHealthCounts {
+	pub healthy: I64
+	pub corrupted: I64
+	pub healed: I64
+	pub parity: I64
+	pub missing: I64
+}
+
+/// Reed-Solomon / storage block heatmap grid (`Healthy` green, `Corrupted` red,
+/// `Healed` blue, `Parity` teal, `Missing` muted).
+pub struct BlockHealthGrid {
+	pub id: String = "block-health"
+	pub title: String = "Block Health"
+	pub blocks: List[BlockHealthStatus] = []
+	pub columns: I64 = 16
+	pub cellSize: F64 = 12.0
+	pub cellGap: F64 = 3.0
+}
+
+def BlockHealthGrid {
+	pub fun New(blocks: List[BlockHealthStatus], columns: I64) -> BlockHealthGrid {
+		BlockHealthGrid{ blocks: blocks; columns: if columns < 1 { 8 } else { columns } }
+	}
+
+	pub fun StatusColor(status: BlockHealthStatus, theme: KitTheme) -> gui.Color {
+		let d = theme.design
+		match status {
+			.Healthy => d.success
+			.Corrupted => d.danger
+			.Healed => d.accent
+			.Parity => gui.Color.Rgb(20u8, 184u8, 166u8) // #14B8A6 teal
+			.Missing => d.controlHover
+		}
+	}
+
+	pub fun CountSummary(self) -> BlockHealthCounts {
+		var c = BlockHealthCounts{
+			healthy: 0
+			corrupted: 0
+			healed: 0
+			parity: 0
+			missing: 0
+		}
+		var i = 0
+		for i < self.blocks.Len() {
+			match self.blocks[i] {
+				.Healthy => c.healthy += 1
+				.Corrupted => c.corrupted += 1
+				.Healed => c.healed += 1
+				.Parity => c.parity += 1
+				.Missing => c.missing += 1
+			}
+			i += 1
+		}
+		c
+	}
+
+	pub fun Render(self, theme: KitTheme) -> gui.Div {
+		let d = theme.design
+		let cols = if self.columns < 1 { 1 } else { self.columns }
+		var card = theme.SurfaceCard().Id(self.id).Padding(10.0).Gap(6.0)
+		if self.title.Len() > 0 {
+			card = card.Child(gui.Div.New().Text(self.title).TextSize(d.typography.sm).TextColor(d.textSecondary))
+		}
+		var idx = 0
+		for idx < self.blocks.Len() {
+			var row = gui.Div.New().FlexRow().Gap(self.cellGap)
+			var c = 0
+			for c < cols && idx < self.blocks.Len() {
+				row = row.Child(gui.Div
+					.New()
+					.W(self.cellSize)
+					.H(self.cellSize)
+					.Rounded(3.0)
+					.Bg(BlockHealthGrid.StatusColor(self.blocks[idx], theme)))
+				c += 1
+				idx += 1
+			}
+			card = card.Child(row)
+		}
+		card
+	}
+
+	pub fun Paint(self, bounds: gui.Rect, theme: KitTheme, var scene: gui.Scene) -> I64 {
+		if bounds.IsEmpty() || self.blocks.Len() == 0 {
+			return 0
+		}
+		let cols = if self.columns < 1 { 1 } else { self.columns }
+		let step = self.cellSize + self.cellGap
+		var painted = 0
+		var i = 0
+		for i < self.blocks.Len() {
+			let r = i / cols
+			let c = i % cols
+			let cx = bounds.x + c as F64 * step
+			let cy = bounds.y + r as F64 * step
+			if cy + self.cellSize > bounds.Bottom() {
+				break
+			}
+			if cx + self.cellSize <= bounds.Right() {
+				scene.InsertQuad(gui.SceneQuad{
+					bounds: gui.Rect.New(cx, cy, self.cellSize, self.cellSize)
+					background: BlockHealthGrid.StatusColor(self.blocks[i], theme)
+					cornerRadii: gui.Corners.All(3.0)
+				})
+				painted += 1
+			}
+			i += 1
+		}
+		painted
+	}
+}
