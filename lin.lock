@@ -14,18 +14,18 @@ registry = "https://linlang-dev.github.io/packages"
 name = "font"
 git = "https://github.com/lin-community/font.git"
 requested = "version:>=0.1.8"
-rev = "516d10146a75b1558e752e252f2e74c2bb69f162"
+rev = "4dabc218cd8ff05d9227f1ef3e2fb508a202a971"
 pkg = "lin-community/font"
-version = "0.1.8"
+version = "0.1.9"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
 name = "gui"
 git = "https://github.com/lin-community/gui.git"
 requested = "version:>=0.3.0"
-rev = "37c25cdebbb54a7e330569d5ad7cf6de0ff87e73"
+rev = "35c2452d3e3bd8df71c52d7a5fd4fc99c9e0194e"
 pkg = "lin-community/gui"
-version = "0.3.0"
+version = "0.3.2"
 registry = "https://linlang-dev.github.io/packages"
 deps = ["draw2d", "font", "text"]
 

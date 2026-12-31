@@ -1,7 +1,7 @@
 [package]
 name = "gui-kit"
-version = "0.2.0"
-lin = ">=0.22.0-rc.1"
+version = "0.2.1"
+lin = ">=0.22.0"
 entry = "src"
 description = "Pure-Lin GPUI-Component desktop widget library powered by gui@0.3.0 with macOS Native Crisp default theme, UiSurface DIP trait, and deterministic SoftwareSurface."
 description_zh = "基于 gui@0.3.0 的纯 Lin GPUI-Component 原生桌面组件库，默认内置 macOS Native Crisp 主题，并保留 UiSurface 依赖倒置 Trait 与无头 SoftwareSurface。"
