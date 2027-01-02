@@ -6,13 +6,13 @@
 
 ## 环境要求
 
-- Lin `>= 0.22.0-rc.1`（已在 `0.22.0-rc.2` 完整验证）
+- Lin `>= 0.22.0`
 
 ## 安装
 
 ```toml
 [dependencies]
-"lin-community/gui-kit" = "0.2.0"
+"lin-community/gui-kit" = "0.2.2"
 ```
 
 ## 核心能力
@@ -30,12 +30,12 @@
 
 ## 基准测试
 
-实测环境：`aarch64-macos`、`Lin 0.22.0-rc.2`、`lin bench . --opt speed --filter BenchGpuiKit --samples 5 --time 200ms`（100% 纯安全 Lin、**`0 unsafe`**）：
+实测环境：`aarch64-macos`、`Lin 0.22.0`、`lin bench --opt speed --samples 3 --time 100ms .`（100% 纯安全 Lin、**`0 unsafe`**）：
 
 | 基准项 | 中位数 | 均值 | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: |
-| `BenchGpuiKitVirtualTable100k` | **`126.9 us`** | `128.8 us` | `19.3 KB` | `443` |
-| `BenchGpuiKitCompositeFrame` | **`193.0 us`** | `193.7 us` | `79.1 KB` | `929` |
+| `BenchGpuiKitVirtualTable100k` | **`124.5 us`** | `128.5 us` | `19.4 KB` | `445` |
+| `BenchGpuiKitCompositeFrame` | **`189.8 us`** | `190.5 us` | `79.1 KB` | `929` |
 
 ## 许可证
 

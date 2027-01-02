@@ -1,0 +1,92 @@
+//! Focused keyboard, focus-traversal, disabled-control, and modal clamping edge tests for `gui-kit`.
+
+@file:When(BuildTarget.IS_TEST)
+
+import gui
+import std.testing
+
+@Test
+fun TestDisabledControlsIgnoreToggleAndSkipFocus(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	var cb = Checkbox.New("cb-dis", "Read-only", false)
+	cb.disabled = true
+	cb.Toggle()
+	t.Assert(!cb.checked, "disabled Checkbox.Toggle must be a no-op")
+
+	var sw = Switch.New("sw-dis", true).WithLabel("Locked")
+	sw.disabled = true
+	sw.Toggle()
+	t.Assert(sw.checked, "disabled Switch.Toggle must be a no-op")
+
+	let activeCb = Checkbox.New("cb-ok", "Enabled", false)
+	let root = gui.Div
+		.New()
+		.WFull()
+		.HFull()
+		.FlexCol()
+		.Gap(8.0)
+		.Child(Button.Primary("btn-ok", "Save").Render(theme))
+		.Child(cb.Render(theme))
+		.Child(sw.Render(theme))
+		.Child(activeCb.Render(theme))
+
+	let win = gui.GpuiWindow.WithTheme(400.0, 240.0, theme.design)
+	win.BeginFrame(gui.GuiInput.New())
+	var tree0 = win.Layout(root)
+	win.Prepaint(var tree0)
+
+	// Tab cycling via real keyboard frames should visit only enabled focusable controls (btn-ok, cb-ok) and wrap cleanly.
+	win.BeginFrame(gui.GuiInput.New().WithKey(.Tab))
+	let first = win.FocusedHandle()
+	var tree1 = win.Layout(root)
+	win.Prepaint(var tree1)
+	t.Assert(first.IsSome(), "first Tab must focus an enabled widget")
+
+	win.BeginFrame(gui.GuiInput.New().WithKey(.Tab))
+	let second = win.FocusedHandle()
+	var tree2 = win.Layout(root)
+	win.Prepaint(var tree2)
+	t.Assert(second.IsSome(), "second Tab must advance to next enabled widget")
+
+	win.BeginFrame(gui.GuiInput.New().WithKey(.Tab))
+	let wrapped = win.FocusedHandle()
+	t.Assert(wrapped.IsSome(), "third Tab must wrap back to first enabled widget")
+	if let .Some(f1) = first {
+		if let .Some(f2) = second {
+			if let .Some(fw) = wrapped {
+				t.Assert(f1.id != f2.id, "two distinct enabled controls must receive focus")
+				t.Equal(fw.id, f1.id, "focus cycle must wrap cleanly skipping disabled controls")
+			}
+		}
+	}
+
+	// Verify context-aware keymap action dispatch on focused control.
+	let actSave = gui.ActionId.New("kit:activate")
+	win.BindKey("Button", gui.Keystroke.New("Enter"), actSave)
+	let dispatched = box false
+	let hit = win.DispatchKeystroke(gui.Keystroke.New("Enter")) { var ctx =>
+		ctx.MarkHandled()
+		*dispatched = true
+	}
+	t.Assert(hit.IsSome() && *dispatched, "Enter keystroke must dispatch bound action on focused Button")
+}
+
+@Test
+fun TestModalClosedAndViewportClampingEdges(t: ^testing.Test) {
+	let theme = KitTheme.Default()
+	let closed = Modal.New("Hidden", "Should not render").WithOpen(false)
+	let closedDiv = closed.Render(theme)
+	t.Equal(closedDiv.idName, "modal:closed")
+
+	// Oversized modal clamps safely inside tiny viewport without negative coordinates or overflow.
+	let big = Modal.New("Confirm", "Proceed?").WithSize(800.0, 600.0)
+	let smallVp = gui.Rect.New(0.0, 0.0, 200.0, 160.0)
+	let rect = big.ComputeCardRect(smallVp)
+	t.Assert(rect.width <= smallVp.width, "modal width must clamp to viewport")
+	t.Assert(rect.height <= smallVp.height, "modal height must clamp to viewport")
+	t.Assert(rect.x >= 0.0 && rect.y >= 0.0, "modal origin must stay non-negative")
+
+	let sheet = Modal.Sheet("Sheet", "Top sheet").WithSize(360.0, 180.0)
+	let sheetRect = sheet.ComputeCardRect(gui.Rect.New(0.0, 0.0, 800.0, 600.0))
+	t.Equal(sheetRect.y, 40.0)
+}

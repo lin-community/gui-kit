@@ -6,13 +6,13 @@ Pure-Lin GPUI-Component desktop widget library powered by **`lin-community/gui@0
 
 ## Requirements
 
-- Lin `>= 0.22.0-rc.1` (verified on `0.22.0-rc.2`)
+- Lin `>= 0.22.0`
 
 ## Installation
 
 ```toml
 [dependencies]
-"lin-community/gui-kit" = "0.2.0"
+"lin-community/gui-kit" = "0.2.2"
 ```
 
 ## Features
@@ -31,12 +31,12 @@ Pure-Lin GPUI-Component desktop widget library powered by **`lin-community/gui@0
 
 ## Benchmarks
 
-Measured with `lin bench . --opt speed --filter BenchGpuiKit --samples 5 --time 200ms` on `aarch64-macos` (`Lin 0.22.0-rc.2`, 100% pure safe Lin, **`0 unsafe`**):
+Measured with `lin bench --opt speed --samples 3 --time 100ms .` on `aarch64-macos` (`Lin 0.22.0`, 100% pure safe Lin, **`0 unsafe`**):
 
 | Benchmark | Median | Mean | B/op | allocs/op |
 | :--- | ---: | ---: | ---: | ---: |
-| `BenchGpuiKitVirtualTable100k` | **`126.9 us`** | `128.8 us` | `19.3 KB` | `443` |
-| `BenchGpuiKitCompositeFrame` | **`193.0 us`** | `193.7 us` | `79.1 KB` | `929` |
+| `BenchGpuiKitVirtualTable100k` | **`124.5 us`** | `128.5 us` | `19.4 KB` | `445` |
+| `BenchGpuiKitCompositeFrame` | **`189.8 us`** | `190.5 us` | `79.1 KB` | `929` |
 
 ## License
 

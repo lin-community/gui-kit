@@ -1,6 +1,6 @@
 [package]
 name = "gui-kit"
-version = "0.2.1"
+version = "0.2.2"
 lin = ">=0.22.0"
 entry = "src"
 description = "Pure-Lin GPUI-Component desktop widget library powered by gui@0.3.0 with macOS Native Crisp default theme, UiSurface DIP trait, and deterministic SoftwareSurface."
